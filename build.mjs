@@ -35,6 +35,10 @@ await build({
   // it from node_modules (it's CJS and packages cleanly) instead of bundling.
   external: ["puppeteer"],
   plugins: [stubDevtools],
+  // pkg's small-icu runtime makes Intl.Segmenter.segment() throw, which
+  // crashes ink's first render. Injected files run before every other module,
+  // so the fallback is in place before string-width & co. create a Segmenter.
+  inject: ["core/install-segmenter-fallback.js"],
   // Bundled CommonJS deps (commander, inquirer, …) call require() for builtins
   // like "events". An ESM bundle has no require, so provide a real one.
   banner: {
