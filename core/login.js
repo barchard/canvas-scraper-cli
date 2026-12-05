@@ -3,6 +3,7 @@ import readline from "readline";
 
 import { launchBrowser } from "./browser.js";
 import { parseTarget } from "./scrape.js";
+import { loadConfig, DEFAULT_CONFIG } from "./config.js";
 import {
   filterCookiesForSites,
   mergeCookies,
@@ -50,12 +51,12 @@ const PUBLIC_VIDEO_HOSTS = new Set([
   "vimeo.com",
 ]);
 
-/** Best-effort read of config.json from the working directory (empty on failure). */
+/** Best-effort read of the config (built-in defaults on failure). */
 function readConfig() {
   try {
-    return JSON.parse(fs.readFileSync("config.json"));
+    return loadConfig();
   } catch (e) {
-    return {};
+    return DEFAULT_CONFIG;
   }
 }
 
