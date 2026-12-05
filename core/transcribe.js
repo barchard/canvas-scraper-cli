@@ -3,7 +3,7 @@ import path from "path";
 import { spawnSync } from "child_process";
 
 import helpers from "../scrapers/helpers.js";
-import { readJSON } from "./scrape.js";
+import { loadConfig } from "./config.js";
 
 export const MEDIA_RE = /\.(mp4|m4a|mkv|webm|mp3|wav)$/i;
 
@@ -81,7 +81,7 @@ export function findMedia(dir) {
  * @returns {Promise<number>} how many videos were processed
  */
 export async function retranscribeAll(dir) {
-  const t = resolveTranscribeCommand(readJSON("config.json", "config"));
+  const t = resolveTranscribeCommand(loadConfig());
   if (!t.command) throw new Error(NO_TRANSCRIBER_HINT);
   if (t.source === "auto") {
     helpers.print("INFO", "TRANSCRIBE", `Auto-detected transcriber: ${t.tool}`, 0);

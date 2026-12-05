@@ -11,6 +11,7 @@ import manifest from "../scrapers/manifest.js";
 import wiki from "../scrapers/wiki.js";
 import octarine from "../scrapers/octarine.js";
 import { resolveTranscribeCommand, NO_TRANSCRIBER_HINT } from "./transcribe.js";
+import { loadConfig } from "./config.js";
 
 /**
  * Headless scrape core. Every front-end (the CLI, the Ink TUI, and eventually
@@ -590,7 +591,7 @@ export async function runScrape(url, options, hooks = {}) {
     // External articles get the cookies for their own site from this jar.
     helpers.setCookieJar(cookies);
     helpers.resetBlocked();
-    process.env.config = JSON.stringify(readJSON("config.json", "config"));
+    process.env.config = JSON.stringify(loadConfig());
     for (const w of helpers.setTimeouts(JSON.parse(process.env.config))) {
       helpers.print("WARNING", "CONFIG", w, 0);
     }
