@@ -109,7 +109,7 @@ canvas-scraper cookies import --browser firefox --site economist.com
 - `login --site` spots the block, says so, saves nothing for that site, and points you to option 2 (a cookie export from your own browser).
 - During a scrape (and `--dry-run`), a blocked article prints a `[WARNING] BLOCKED` line. It is listed in `report-skipped.csv` / `dry-run-report.csv` with a reason starting `bot-blocked:`, and a `bot-wall` entry with what the scraper saw goes into `download-diagnostics.jsonl`. Imported cookies may not help for these sites. Open the article in your own browser, save it as a PDF, and add it with [`canvas-scraper import`](#manual-import-import).
 - Once a site has blocked the scraper, its other links (including its subdomains) are skipped for the rest of the run. Each one prints `[NOTE] SKIP` and gets its own `bot-blocked:` row in the report naming the link that was blocked first. That way every article you need to save by hand is still listed, without loading each one only to hit the same block. A new run tries the site again.
-- In the [desktop app](#desktop-app-gui) and the [terminal UI](#terminal-ui---tui), paywalled and bot-blocked links are collected in a **Needs your browser** list as the run goes. In the desktop app, click a link (or **Open all**) to open it in your default browser, where you're already signed in. In the terminal UI, the links are clickable in terminals that support hyperlinks (iTerm2, Ghostty, WezTerm, Kitty, VS Code). When the run ends, press `o` to open them all, or Enter to quit. The scraper never tries to get past a bot check itself.
+- In the [desktop app](#desktop-app-gui) and the [terminal UI](#terminal-ui---tui), paywalled and bot-blocked links are collected in a **Needs your browser** list as the run goes. In the desktop app the list is grouped by course: each course has a heading with its count, a link to the course on Canvas, and **Open these** to open just that course's links. Click a link (or **Open all**) to open it in your default browser, where you're already signed in. Save the page as a PDF, then drop the file on that link's box in the list (or click **Choose file…**). It's filed into the same course and folder the scraper would have used, shown in the box as **Files into:** (see [Drop zones in the desktop app](#drop-zones-in-the-desktop-app)). In the terminal UI, the links are clickable in terminals that support hyperlinks (iTerm2, Ghostty, WezTerm, Kitty, VS Code). When the run ends, press `o` to open them all, or Enter to quit. The scraper never tries to get past a bot check itself.
 
 ### Using Pre-Compiled Release
 
@@ -497,6 +497,24 @@ How it works:
 | `--dir <path>` | folder holding the dropped files (default `<output>/import`) |
 | `--interactive` | prompt to match each unmapped dropped file to a gap |
 | `--dry-run` | show what would be imported without copying anything |
+
+#### Drop zones in the desktop app
+
+In the [desktop app](#desktop-app-gui), each link in the **Needs your browser** list has its own drop zone, so you don't need a manifest for links that were blocked in the run you just did:
+
+1. Click the link, save the page as a PDF in your own browser.
+2. Drag the saved file onto that link's box (or click **Choose file…**). You can drop more than one file on a link, for example a book saved one chapter at a time.
+3. The box turns green and lists where each file went.
+
+How the app keeps files in the right place:
+
+- **The box decides the folder, not the page.** Each box stands for one gap: the link, its course and the folder the scraper would have saved it into, as the scraper reported it. The app keeps that record and files the dropped file by it. The page only says which box the file was dropped on, so a file can't be sent to another course or folder from there.
+- **One box per place a link appears.** A reading linked from two modules, or from two courses, gets a box for each, and a file dropped on one box goes only to that box's folder.
+- **Nothing is overwritten.** Dropping a second file with the same name keeps both (`reading (1).pdf`).
+- **Same records as `import`.** Each file gets the `<file>.imported.json` sidecar with the link and course it came from, a line in `<output>/import/imported.log.jsonl`, and a row in `report.csv` when there is one. A `--wiki` or `--octarine` output files it under `raw/` (or `.attachments/`) and refreshes the catalog.
+- **Only after the run.** Drops are refused while a run is still going, because `--wiki` and `--octarine` reorganize the output at the end of the run. Wait until it finishes, then drop.
+- **Only this run's links.** The boxes are for the latest run in this window. For gaps from earlier runs, use `canvas-scraper import`.
+- The folder always stays inside the output folder. A gap with no recorded folder goes to `<output>/<course>/IMPORTED/`.
 
 ### LLM Wiki layout (`--wiki`)
 

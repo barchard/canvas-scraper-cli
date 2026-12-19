@@ -10,6 +10,7 @@ import { launchBrowser } from "../core/browser.js";
 import { retranscribeAll } from "../core/transcribe.js";
 import { findChrome } from "../core/chrome.js";
 import { openUrl } from "../core/openUrl.js";
+import { importToGap } from "../core/import.js";
 import { addCommonToolDirs, checkDependencies, addVersions, summarizeDependencies } from "../core/deps.js";
 import helpers from "../scrapers/helpers.js";
 import waits, { formatWait } from "../scrapers/waits.js";
@@ -217,6 +218,9 @@ export async function runGui({ url, version = "unknown", fromTerminal = false } 
       listCourses: (u, cookies, hooks) => withSinks(hooks, () => listCourses(u, cookies)),
       openPath,
       openUrl,
+      // A file dropped on a blocked link: filed into that link's own folder.
+      importFile: (srcFile, gap, opts, hooks) =>
+        withSinks(hooks, async () => importToGap(srcFile, gap, { output: opts.output })),
       waitText: () => formatWait(waits.describe()),
       describeSummary: describeCourseSummary,
       loadPrefs: () => {

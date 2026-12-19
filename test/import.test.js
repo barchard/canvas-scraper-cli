@@ -18,6 +18,9 @@ import {
   runImport,
   gapLabel,
   detectLayout,
+  importToGap,
+  readImportLog,
+  remapUnderSubdir,
 } from "../core/import.js";
 
 // Keep test output quiet.
@@ -334,4 +337,139 @@ test("runImport end-to-end via manifest", async () => {
   assert.equal(summary.imported, 1);
   assert.ok(fs.existsSync(path.join(destDir, "session5.pdf")));
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// ── importToGap: a file dropped on one blocked link ──────────────────────────
+
+const PRIMO = "https://library.example.edu/permalink/INST/abc/cdi_book_9780000000001";
+
+function dropped(dir, name, body) {
+  const srcDir = fs.mkdtempSync(path.join(os.tmpdir(), "drop-src-"));
+  const p = path.join(srcDir, name);
+  fs.writeFileSync(p, body);
+  return p;
+}
+
+test("importToGap files into the gap's own folder with the gap's provenance", () => {
+  const output = tmpDir();
+  const dest = path.join(output, "LEAD 101 Leadership", "MODULES", "Week 2");
+  const src = dropped(output, "Saved Reading.pdf", "%PDF-1.4 r");
+  const r = importToGap(
+    src,
+    { url: PRIMO, reason: "bot-blocked: x", destDir: dest, courseName: "LEAD 101 Leadership", courseUrl: "https://c/courses/7" },
+    { output }
+  );
+  assert.equal(r.folder, dest);
+  assert.equal(r.dest, path.join(dest, "Saved Reading.pdf"));
+  assert.equal(r.layout, "plain");
+  assert.equal(fs.readFileSync(r.dest, "utf8"), "%PDF-1.4 r");
+  const side = JSON.parse(fs.readFileSync(`${r.dest}.imported.json`, "utf8"));
+  assert.equal(side.url, PRIMO);
+  assert.equal(side.courseName, "LEAD 101 Leadership");
+  assert.equal(side.courseUrl, "https://c/courses/7");
+  assert.equal(side.source, "Saved Reading.pdf");
+  const log = readImportLog(path.join(output, "import", "imported.log.jsonl"));
+  assert.deepEqual(log.map((e) => [e.url, e.dest, e.courseName]), [[PRIMO, r.dest, "LEAD 101 Leadership"]]);
+  // The source is copied, not moved.
+  assert.ok(fs.existsSync(src));
+  fs.rmSync(output, { recursive: true, force: true });
+});
+
+test("importToGap keeps two courses' copies of one link apart", () => {
+  const output = tmpDir();
+  const a = path.join(output, "Course A", "MODULES", "W1");
+  const b = path.join(output, "Course B", "ASSIGNMENTS", "S", "Item", "ASSIGNMENT");
+  const ra = importToGap(dropped(output, "r.pdf", "A"), { url: PRIMO, destDir: a, courseName: "Course A" }, { output });
+  const rb = importToGap(dropped(output, "r.pdf", "B"), { url: PRIMO, destDir: b, courseName: "Course B" }, { output });
+  assert.equal(fs.readFileSync(ra.dest, "utf8"), "A");
+  assert.equal(fs.readFileSync(rb.dest, "utf8"), "B");
+  assert.equal(path.dirname(ra.dest), a);
+  assert.equal(path.dirname(rb.dest), b);
+  assert.equal(JSON.parse(fs.readFileSync(`${rb.dest}.imported.json`, "utf8")).courseName, "Course B");
+  fs.rmSync(output, { recursive: true, force: true });
+});
+
+test("importToGap never overwrites: a second drop gets its own name", () => {
+  const output = tmpDir();
+  const d = path.join(output, "C", "MODULES", "W1");
+  const first = importToGap(dropped(output, "x.pdf", "1"), { url: PRIMO, destDir: d }, { output });
+  const second = importToGap(dropped(output, "x.pdf", "2"), { url: PRIMO, destDir: d }, { output });
+  assert.equal(path.basename(second.dest), "x (1).pdf");
+  assert.equal(fs.readFileSync(first.dest, "utf8"), "1");
+  assert.equal(fs.readFileSync(second.dest, "utf8"), "2");
+  fs.rmSync(output, { recursive: true, force: true });
+});
+
+test("importToGap without a recorded folder uses the course's IMPORTED folder", () => {
+  const output = tmpDir();
+  const r = importToGap(dropped(output, "x.pdf", "1"), { url: PRIMO, courseName: "Bus: 101" }, { output });
+  assert.equal(path.dirname(r.dest), path.join(output, "Bus- 101", "IMPORTED"));
+  fs.rmSync(output, { recursive: true, force: true });
+});
+
+test("importToGap won't write outside the output folder", () => {
+  const output = tmpDir();
+  const elsewhere = tmpDir();
+  const r = importToGap(
+    dropped(output, "x.pdf", "1"),
+    { url: PRIMO, destDir: path.join(elsewhere, "C", "MODULES"), courseName: "C" },
+    { output }
+  );
+  assert.equal(path.dirname(r.dest), path.join(output, "C", "IMPORTED"));
+  assert.deepEqual(fs.readdirSync(elsewhere), []);
+  fs.rmSync(output, { recursive: true, force: true });
+  fs.rmSync(elsewhere, { recursive: true, force: true });
+});
+
+test("importToGap refuses a gap with no URL or a missing file, writing nothing", () => {
+  const output = tmpDir();
+  const d = path.join(output, "C", "MODULES");
+  assert.throws(() => importToGap(dropped(output, "x.pdf", "1"), { url: "", destDir: d }, { output }), /source URL/);
+  assert.throws(() => importToGap(dropped(output, "x.pdf", "1"), { url: "javascript:alert(1)", destDir: d }, { output }), /source URL/);
+  assert.throws(() => importToGap(path.join(output, "nope.pdf"), { url: PRIMO, destDir: d }, { output }), /File not found/);
+  assert.deepEqual(fs.readdirSync(output), []);
+  fs.rmSync(output, { recursive: true, force: true });
+});
+
+test("importToGap into a wiki files under raw/ and lists it in index.md", () => {
+  const output = tmpDir();
+  const scraped = path.join(output, "BUS 101", "MODULES", "Week 1");
+  fs.mkdirSync(scraped, { recursive: true });
+  fs.writeFileSync(path.join(scraped, "existing.pdf"), "%PDF-1.4 existing");
+  wiki.build(output, [{ file: "existing.pdf", originalUrl: "https://c/orig", courseName: "BUS 101", courseUrl: "https://c/1" }]);
+  // The scrape recorded the pre-reorganization folder.
+  const r = importToGap(dropped(output, "late.pdf", "%PDF late"), { url: PRIMO, destDir: scraped, courseName: "BUS 101" }, { output });
+  assert.equal(r.layout, "wiki");
+  assert.equal(r.dest, path.join(output, "raw", "BUS 101", "MODULES", "Week 1", "late.pdf"));
+  assert.ok(fs.existsSync(r.dest));
+  assert.equal(fs.existsSync(path.join(output, "BUS 101")), false, "nothing recreated outside raw/");
+  assert.match(fs.readFileSync(path.join(output, "index.md"), "utf8"), /late\.pdf/);
+  fs.rmSync(output, { recursive: true, force: true });
+});
+
+test("a scrape that resumed inside raw/ isn't filed into raw/raw/", () => {
+  const output = tmpDir();
+  const scraped = path.join(output, "BUS 101", "MODULES", "Week 1");
+  fs.mkdirSync(scraped, { recursive: true });
+  fs.writeFileSync(path.join(scraped, "existing.pdf"), "%PDF-1.4 existing");
+  wiki.build(output, [{ file: "existing.pdf", originalUrl: "https://c/orig", courseName: "BUS 101", courseUrl: "https://c/1" }]);
+  // A later run resumed into the relocated course, so its folder is under raw/.
+  const resumed = path.join(output, "raw", "BUS 101", "MODULES", "Week 1");
+  const r = importToGap(dropped(output, "late.pdf", "x"), { url: PRIMO, destDir: resumed, courseName: "BUS 101" }, { output });
+  assert.equal(r.dest, path.join(resumed, "late.pdf"));
+  assert.equal(fs.existsSync(path.join(output, "raw", "raw")), false);
+  fs.rmSync(output, { recursive: true, force: true });
+});
+
+test("remapUnderSubdir moves a plain folder under the subdir exactly once", () => {
+  const out = path.join("o");
+  assert.equal(remapUnderSubdir(path.join(out, "C", "M"), out, "raw"), path.join(out, "raw", "C", "M"));
+  assert.equal(remapUnderSubdir(path.join(out, "raw", "C", "M"), out, "raw"), path.join(out, "raw", "C", "M"));
+  assert.equal(
+    remapUnderSubdir(path.join(out, ".attachments", "C"), out, ".attachments"),
+    path.join(out, ".attachments", "C")
+  );
+  // A course literally named "rawhide" is not mistaken for raw/.
+  assert.equal(remapUnderSubdir(path.join(out, "rawhide", "M"), out, "raw"), path.join(out, "raw", "rawhide", "M"));
+  assert.equal(remapUnderSubdir(path.join("elsewhere", "C"), out, "raw"), path.join(out, "raw", "IMPORTED"));
 });

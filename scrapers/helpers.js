@@ -888,7 +888,7 @@ const exported = {
       const reason = this.blockedReason(url);
       this.print("NOTE", "SKIP", `${site.host} blocked the automated browser earlier in this run — skipping`, 1, url);
       report.recordFailure(url, reason, { destDir: dir });
-      this.notifyBlocked(url, reason);
+      this.notifyBlocked(url, reason, undefined, dir);
       return false;
     }
     let page;
@@ -938,7 +938,7 @@ const exported = {
         this.print("WARNING", "BLOCKED", reason, 1, url);
         report.recordFailure(url, reason, { destDir: dir });
         this.rememberBlocked(url, reason);
-        this.notifyBlocked(url, reason, "bot");
+        this.notifyBlocked(url, reason, "bot", dir);
         if (!this.blockedSiteFor(url)) {
           this.print(
             "WARNING",
@@ -984,7 +984,7 @@ const exported = {
         this.print("WARNING", "PAYWALL", reason, 1, url);
         report.recordFailure(url, reason, { destDir: dir });
         this.rememberBlocked(url, reason);
-        this.notifyBlocked(url, reason, "paywall");
+        this.notifyBlocked(url, reason, "paywall", dir);
         return false;
       }
 
@@ -1827,7 +1827,7 @@ const exported = {
         );
         problematic.push(url);
         report.recordFailure(url, known, { destDir: dir });
-        this.notifyBlocked(url, known);
+        this.notifyBlocked(url, known, undefined, dir);
         continue;
       }
 
@@ -2146,20 +2146,26 @@ const exported = {
     this.blockedSink = fn || null;
   },
 
-  // URLs already sent to blockedSink this run, so each link is listed once.
+  // Links already sent to blockedSink this run (keyed by URL + destination
+  // folder), so each gap is listed once.
   notifiedBlocked: new Set(),
 
   /**
    * Tells the front-end that `url` needs the user's own browser. Sent once per
-   * URL per run. `kind` is "bot" or "paywall"; when omitted it is read from the
-   * reason's prefix ("paywalled ..." vs "bot-blocked ...").
+   * URL and destination folder per run: the same reading linked from two
+   * places is two gaps, each with its own folder, so a file dropped on either
+   * one is filed where that copy belongs. `kind` is "bot" or "paywall"; when
+   * omitted it is read from the reason's prefix ("paywalled ..." vs
+   * "bot-blocked ...").
    * @param {string} url the blocked page
    * @param {string} reason the skip reason shown in report-skipped.csv
    * @param {"bot"|"paywall"} [kind]
+   * @param {string} [destDir] the folder the scraper would have saved it into
    */
-  notifyBlocked(url, reason, kind) {
-    if (!this.blockedSink || !url || this.notifiedBlocked.has(url)) return;
-    this.notifiedBlocked.add(url);
+  notifyBlocked(url, reason, kind, destDir) {
+    const key = `${url || ""}\n${destDir || ""}`;
+    if (!this.blockedSink || !url || this.notifiedBlocked.has(key)) return;
+    this.notifiedBlocked.add(key);
     const k = kind || (/^paywall|^session-expired|^needs-login/i.test(reason || "") ? "paywall" : "bot");
     try {
       this.blockedSink({
@@ -2168,6 +2174,8 @@ const exported = {
         kind: k,
         reason: reason || "",
         courseName: report.current.courseName || "",
+        courseUrl: report.current.courseUrl || "",
+        destDir: destDir || "",
       });
     } catch (e) {
       // a front-end failure must never break the scrape
