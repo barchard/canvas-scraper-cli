@@ -56,11 +56,15 @@ jobs:
           - os: windows-latest
             name: windows
             build: npm run build-win
-            artifact: dist/canvas-scraper-win.exe
+            artifact: |
+              dist/canvas-scraper-win.exe
+              dist/canvas-scraper-win-gui.exe
           - os: macos-latest
             name: macos
             build: npm run build-mac
-            artifact: dist/canvas-scraper-mac
+            artifact: |
+              dist/canvas-scraper-mac
+              dist/canvas-scraper-mac-app.zip
           - os: ubuntu-latest
             name: linux
             build: npm run build-linux
@@ -91,6 +95,37 @@ jobs:
 
       - name: Build executable
         run: ${{ matrix.build }}
+
+      # Smoke-test what was just built before it's uploaded: each command-line
+      # binary must start, and the desktop wrappers must be well formed.
+      - name: Check macOS app and binary
+        if: matrix.name == 'macos'
+        run: |
+          dist/canvas-scraper-mac --help
+          codesign --verify --deep --strict --verbose=2 "dist/Canvas Scraper.app"
+          rm -rf "$RUNNER_TEMP/app-check"
+          ditto -x -k dist/canvas-scraper-mac-app.zip "$RUNNER_TEMP/app-check"
+          exe="$RUNNER_TEMP/app-check/Canvas Scraper.app/Contents/MacOS/canvas-scraper"
+          test -x "$exe"
+          codesign --verify --deep --strict "$RUNNER_TEMP/app-check/Canvas Scraper.app"
+          "$exe" --help
+
+      - name: Check Windows executables
+        if: matrix.name == 'windows'
+        shell: bash
+        run: |
+          dist/canvas-scraper-win.exe --help
+          node -e "
+            const fs = require('fs');
+            const sub = (f) => { const b = fs.readFileSync(f); return b.readUInt16LE(b.readUInt32LE(0x3c) + 92); };
+            const cli = sub('dist/canvas-scraper-win.exe'), gui = sub('dist/canvas-scraper-win-gui.exe');
+            console.log('console exe subsystem', cli, '/ windowed exe subsystem', gui);
+            if (cli !== 3 || gui !== 2) process.exit(1);
+          "
+
+      - name: Check Linux binary
+        if: matrix.name == 'linux'
+        run: dist/canvas-scraper-linux --help
 
       - name: Upload executable
         uses: actions/upload-artifact@v7
@@ -125,9 +160,17 @@ jobs:
             Standalone Canvas Scraper executables built from the latest commit on `main`.
 
             - Commit: ${{ github.sha }}
-            - `canvas-scraper-win.exe` — Windows (x64)
-            - `canvas-scraper-mac` — macOS (Apple Silicon)
-            - `canvas-scraper-linux` — Linux (x64)
+            - `canvas-scraper-mac-app.zip` — macOS (Apple Silicon) desktop app: unzip and open Canvas Scraper.app
+            - `canvas-scraper-win-gui.exe` — Windows (x64) desktop app: double-click to open the app window
+            - `canvas-scraper-mac` — macOS (Apple Silicon), for the command line
+            - `canvas-scraper-win.exe` — Windows (x64), for the command line (double-clicking it opens the app window too, with a console alongside)
+            - `canvas-scraper-linux` — Linux (x64); opens the app window when not started from a terminal
+
+            macOS builds aren't notarized. If macOS says the app is damaged or
+            can't be checked for malware, clear the download flag with
+            `xattr -dr com.apple.quarantine "Canvas Scraper.app"` (for the
+            command-line binary, also run `chmod +x canvas-scraper-mac`). See
+            "macOS: getting past Gatekeeper" in the README for details.
 
             These builds require Google Chrome to be installed. The app detects
             Chrome on launch and prints install instructions (Scoop / Homebrew)

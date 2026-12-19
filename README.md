@@ -112,12 +112,70 @@ canvas-scraper cookies import --browser firefox --site economist.com
 
 ### Using Pre-Compiled Release
 
-First, download the latest version from the [Releases](https://github.com/xxmistacruzxx/canvas-scraper/releases) page and extract the ZIP file. Inside the folder, you'll find three (3) different executables, with each being for a different operating system.
+First, download the latest version from the [Releases](https://github.com/xxmistacruzxx/canvas-scraper/releases) page:
 
-To use the executable, you can either open it using your file explorer (which will open a wizard to guide you through the different arguments and flags) or simply navigate to the directory in a shell and call the executable.
+| Download | Use it for |
+| --- | --- |
+| `canvas-scraper-mac-app.zip` | macOS desktop app: unzip, then open **Canvas Scraper.app** |
+| `canvas-scraper-win-gui.exe` | Windows desktop app: double-click it |
+| `canvas-scraper-mac` / `canvas-scraper-win.exe` / `canvas-scraper-linux` | the command line (and the desktop app, see below) |
+
+The `.app` and `-gui.exe` open the [desktop app](#desktop-app-gui). `canvas-scraper-win.exe` double-clicked does too, with a console window beside it. The bare `canvas-scraper-mac` opens in Terminal with the terminal wizard. Run from a shell, every one of them works exactly like the command line below.
+
+When opened from Finder, the macOS app keeps its files (cookies, downloads) in `~/Canvas Scraper`.
 
 e.g Windows<br/>
 `./canvas-scraper.exe [options] <url>`
+
+#### macOS: getting past Gatekeeper
+
+The macOS builds are signed ad hoc but not notarized by Apple, so macOS marks them as downloaded from the internet and blocks them the first time. You'll see "Canvas Scraper is damaged and can't be opened", "Apple could not verify… is free of malware", or a `killed` message in Terminal. These builds come from this repository's GitHub Actions workflow (`.github/workflows/build.yml`), built from `main`. If you trust that source, clear the download flag with the commands below. They assume the files are in `~/Downloads`.
+
+**The app (`canvas-scraper-mac-app.zip`):**
+
+```bash
+cd ~/Downloads
+ditto -x -k canvas-scraper-mac-app.zip .
+```
+
+```bash
+xattr -dr com.apple.quarantine "Canvas Scraper.app"
+```
+
+```bash
+mv "Canvas Scraper.app" /Applications/
+```
+
+If Safari already unzipped it, skip the `ditto` line. Then open **Canvas Scraper** from Applications as usual.
+
+**The command-line binary (`canvas-scraper-mac`):** downloads also lose the "executable" permission, so restore that too:
+
+```bash
+cd ~/Downloads
+chmod +x canvas-scraper-mac
+```
+
+```bash
+xattr -d com.apple.quarantine canvas-scraper-mac
+```
+
+```bash
+./canvas-scraper-mac --help
+```
+
+**Still blocked?**
+
+- If Terminal prints `killed` (no other error), re-apply the ad hoc signature, then run it again:
+
+  ```bash
+  codesign --force --deep --sign - "Canvas Scraper.app"
+  ```
+
+  For the bare binary, use `codesign --force --sign - canvas-scraper-mac`.
+- Without Terminal: try to open the app once and dismiss the warning, then go to **System Settings → Privacy & Security**, scroll to the "Canvas Scraper was blocked" note, and click **Open Anyway**. On macOS 15 (Sequoia) and later, right-click → **Open** no longer offers this, so use System Settings.
+- To check the flag is gone, run `xattr "Canvas Scraper.app"`. It should not list `com.apple.quarantine`.
+
+**Linux:** the binary also downloads without the executable permission. Run `chmod +x canvas-scraper-linux` once.
 
 ### Using Source Code
 
@@ -169,6 +227,7 @@ Options:
   --all                    scrape all content types (-a -m -q -v -s -z)
   --courses <ids>          comma-separated course ids to scrape (subset of a bare-domain URL); omit for all courses
   --tui                    run with the interactive terminal UI (Ink)
+  --gui                    open the desktop window instead of the terminal UI (the default when not started from a terminal)
   --login                  open a browser to log in and capture cookies before scraping
   --login-mode <mode>      cookie capture strategy for --login (default: "fresh")
   -h, --help               display help for command
@@ -276,13 +335,47 @@ Every limit can be changed in `config.json` with a `"timeouts"` object, in **sec
 
 Raise `chromeRequest` or `pageLoad` on a slow machine or connection. Lower `articleLoad` or `siteResponse` to move past unresponsive news sites faster. Unknown names and values that aren't positive numbers are ignored, with a warning at the start of the run.
 
+### Desktop app (GUI)
+
+The same program can show a window instead of the terminal UI. It opens:
+
+- when you double-click the app or executable (there's no terminal to draw on), or
+- when you pass `--gui` (or run `npm run gui`), e.g. `node index.js --gui`. `--gui <url>` fills in the URL for you.
+
+From a terminal, running with no arguments still opens the terminal wizard, and flag-driven runs never open a window. `--tui` always picks the terminal UI.
+
+The window walks through the same steps as the wizard: your Canvas URL and **Log in…** (a Chrome window opens; sign in, then click **I'm signed in — continue**), **Load my courses** to choose a subset (skip it to download every course), what to download, the output folder and the extra options. Progress shows the current course and phase, download and transcription bars, and the log. **Open folder** shows the results when it's done. The form is remembered between launches in `.canvas-scraper-gui.json`.
+
+**About** lists the [system packages](#checking-system-packages) along with the version details. If yt-dlp or ffmpeg is missing, a banner at the top of the window says so.
+
+How it works: the app serves a page on `127.0.0.1` (random port, with a per-launch token in the address that every request must carry) and opens it in your installed Google Chrome as an app window, using a temporary profile. Closing the window quits the app. Without Chrome, the page opens in your default browser and explains that Chrome is needed. The page (`gui/page.js`) and its server (`gui/server.js`) call the same `runScrape` / `runLogin` / `retranscribeAll` core as the CLI and TUI.
+
+### Checking system packages
+
+Some downloads rely on programs installed separately. Both front-ends check for them:
+
+| Program | Needed for | If it's missing |
+| --- | --- | --- |
+| Google Chrome | signing in and every scrape | required: nothing runs |
+| `yt-dlp` | Panopto/YouTube videos, Zoom recordings, dry-run video checks | those are skipped with a warning |
+| `ffmpeg` | merging video and audio tracks (yt-dlp), transcription | video and audio may come down as separate files instead of one `.mp4` |
+| Deno | YouTube videos (yt-dlp's JavaScript runtime) | some YouTube formats are missing |
+| a transcriber (Whisper) | `-t` and re-transcribe | transcription is unavailable |
+
+- **Terminal UI:** the main menu shows a one-line summary, such as `System packages: 4 of 5 found · missing Deno`. **About** lists each program with its version and path, or the command to install it on your system.
+- **Desktop app:** **About** shows the same list as a table. **Re-check** picks up anything you've just installed.
+
+For the transcriber, the check looks for whichever program `-t` would use: `transcribeCommand` from `config.json`, or else the first supported one installed.
+
+When opened from Finder, the macOS app adds the usual install folders (`/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, `~/.deno/bin`) to its `PATH`. Finder doesn't include them, and without them Homebrew's yt-dlp and ffmpeg wouldn't be found.
+
 ### Terminal UI (`--tui`)
 
 Add `--tui` (or run `npm run tui`) to drive a scrape from an [Ink](https://github.com/vadimdemedes/ink) terminal UI instead of a wall of log lines: a live spinner, the current course and phase (`3/12 — Modules`), a scrolling pane of the most recent log messages, and a final summary. It accepts all the same flags — e.g. `node index.js https://<school_domain> --all --tui` — and falls back to the interactive wizard when no URL is given.
 
 `--login` works inside the TUI too: `node index.js https://<school_domain> --all --tui --login` opens the browser as an interactive first phase, waits (in the UI) for you to press **Enter** once you're signed in, saves your cookies, then rolls straight into the scrape.
 
-The scraping logic itself lives in a UI-agnostic core (`core/scrape.js`, `runScrape(url, options, hooks)`); the CLI, the TUI, and a future GUI are all thin front-ends over it, so the three stay in sync automatically.
+The scraping logic itself lives in a UI-agnostic core (`core/scrape.js`, `runScrape(url, options, hooks)`); the CLI, the TUI and the [desktop app](#desktop-app-gui) are all thin front-ends over it, so the three stay in sync automatically.
 
 ### Dry run (`--dry-run`)
 

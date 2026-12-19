@@ -7,11 +7,12 @@
   "scripts": {
     "dev": "node index.js",
     "tui": "node index.js --tui",
+    "gui": "node index.js --gui",
     "start": "./canvas-scraper.exe",
     "test": "node --test",
     "bundle": "node build.mjs",
-    "build-win": "npm run bundle && pkg dist/app.mjs --no-bytecode --public --public-packages \"*\" --targets node24-win-x64 --output dist/canvas-scraper-win.exe",
-    "build-mac": "npm run bundle && pkg dist/app.mjs --no-bytecode --public --public-packages \"*\" --targets node24-macos-arm64 --output dist/canvas-scraper-mac",
+    "build-win": "npm run bundle && pkg dist/app.mjs --no-bytecode --public --public-packages \"*\" --targets node24-win-x64 --output dist/canvas-scraper-win.exe && node scripts/package-gui.mjs win dist/canvas-scraper-win.exe",
+    "build-mac": "npm run bundle && pkg dist/app.mjs --no-bytecode --public --public-packages \"*\" --targets node24-macos-arm64 --output dist/canvas-scraper-mac && node scripts/package-gui.mjs mac dist/canvas-scraper-mac",
     "build-linux": "npm run bundle && pkg dist/app.mjs --no-bytecode --public --public-packages \"*\" --targets node24-linux-x64 --output dist/canvas-scraper-linux",
     "build": "npm run build-win && npm run build-mac && npm run build-linux"
   },

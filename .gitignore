@@ -14,3 +14,4 @@ cookies.txt
 # pnpm artifacts (project uses npm)
 pnpm-lock.yaml
 pnpm-workspace.yaml
+.canvas-scraper-gui.json

@@ -1,0 +1,652 @@
+/**
+ * The GUI's single page (HTML, CSS and script), served by gui/server.js.
+ *
+ * Kept as a JS string so esbuild inlines it into the packaged binary with no
+ * asset loader. The script inside avoids backticks and "${" so the template
+ * literal below needs no escaping.
+ */
+export const PAGE_HTML = String.raw`<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Canvas Scraper</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #fff; --text: #1d2330; --muted: #6a7282; --line: #e2e5ea;
+    --accent: #2f6fde; --accent-text: #fff; --ok: #1f8a4c; --warn: #b26b00; --err: #c43838;
+    --log-bg: #f0f2f5; --bar: #dfe3ea;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #15171c; --card: #1e2128; --text: #e6e8ec; --muted: #9098a6; --line: #2e323b;
+      --accent: #5b8ff0; --log-bg: #111318; --bar: #2c3038;
+      --ok: #4cc27f; --warn: #e0a33b; --err: #ef6b6b;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  header {
+    display: flex; align-items: baseline; gap: 12px; padding: 16px 24px 8px;
+  }
+  header h1 { font-size: 18px; margin: 0; font-weight: 650; }
+  header .where { color: var(--muted); font-size: 12px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  main { padding: 8px 24px 24px; display: grid; gap: 14px; max-width: 980px; margin: 0 auto; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 12px; font-weight: 600; }
+  label.field { display: grid; gap: 4px; margin-bottom: 10px; }
+  label.field span { font-size: 12px; color: var(--muted); }
+  input[type=text] {
+    width: 100%; padding: 8px 10px; border-radius: 7px; border: 1px solid var(--line);
+    background: var(--bg); color: var(--text); font: inherit;
+  }
+  input[type=text]:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .grow { flex: 1; min-width: 220px; }
+  button {
+    font: inherit; padding: 7px 14px; border-radius: 7px; border: 1px solid var(--line);
+    background: var(--card); color: var(--text); cursor: pointer;
+  }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  .checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 6px 14px; }
+  .checks label, .extras label { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+  .checks input, .extras input { margin-top: 3px; }
+  .extras { display: grid; gap: 6px; margin-top: 8px; }
+  .extras small { color: var(--muted); display: block; }
+  details summary { cursor: pointer; color: var(--muted); margin-top: 10px; }
+  .courses { max-height: 220px; overflow: auto; border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; margin-top: 10px; display: grid; gap: 4px; }
+  .courses .all { font-weight: 600; border-bottom: 1px solid var(--line); padding-bottom: 6px; margin-bottom: 2px; }
+  .hint { color: var(--muted); font-size: 12px; }
+  .banner { padding: 10px 14px; border-radius: 8px; border: 1px solid var(--warn); color: var(--warn); }
+  .banner.err { border-color: var(--err); color: var(--err); }
+  .status { font-weight: 600; display: flex; gap: 8px; align-items: center; }
+  .spinner { width: 14px; height: 14px; border: 2px solid var(--bar); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .sub { color: var(--muted); margin-top: 4px; }
+  .wait { color: var(--accent); margin-top: 4px; font-size: 13px; }
+  .prog { margin-top: 10px; }
+  .prog .name { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .prog .bar { height: 6px; background: var(--bar); border-radius: 3px; overflow: hidden; margin: 4px 0 2px; }
+  .prog .bar i { display: block; height: 100%; background: var(--ok); width: 0; transition: width .3s; }
+  .prog .bar.indet i { width: 30%; animation: slide 1.2s ease-in-out infinite; }
+  @keyframes slide { 0% { margin-left: -30%; } 100% { margin-left: 100%; } }
+  .prog .meta { font-size: 12px; color: var(--muted); }
+  .prompt { margin-top: 12px; padding: 12px; border-radius: 8px; border: 1px solid var(--accent); display: flex; gap: 12px; align-items: center; }
+  .prompt p { margin: 0; flex: 1; }
+  pre.log {
+    background: var(--log-bg); border-radius: 7px; padding: 10px; margin: 12px 0 0;
+    height: 240px; overflow: auto; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  pre.log .ERROR { color: var(--err); }
+  pre.log .WARNING { color: var(--warn); }
+  .result { margin-top: 12px; display: flex; gap: 12px; align-items: center; }
+  .result.ok b { color: var(--ok); }
+  .result.err b { color: var(--err); }
+  .about { font-size: 13px; display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; }
+  .about dt { color: var(--muted); }
+  .about dd { margin: 0; word-break: break-all; }
+  .about-sub { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 16px 0 8px; font-weight: 600; }
+  table.deps { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.deps th { text-align: left; font-weight: 600; color: var(--muted); font-size: 12px; padding: 4px 8px 6px 0; border-bottom: 1px solid var(--line); }
+  table.deps td { padding: 6px 8px 6px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  table.deps tr:last-child td { border-bottom: 0; }
+  table.deps .path { font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; word-break: break-all; }
+  table.deps .why { color: var(--muted); font-size: 12px; }
+  .pill { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
+  .pill.ok { color: var(--ok); }
+  .pill.warn { color: var(--warn); }
+  .pill.err { color: var(--err); }
+  .pill.muted { color: var(--muted); }
+  .linkish { background: none; border: 0; padding: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Canvas Scraper</h1>
+  <div class="where" id="where"></div>
+  <button id="aboutBtn" type="button">About</button>
+</header>
+<main>
+  <div class="banner err" id="noChrome" hidden>
+    Google Chrome wasn't found. Scraping and signing in both drive Chrome, so install it from
+    google.com/chrome, then reopen Canvas Scraper.
+  </div>
+
+  <div class="banner" id="depsBanner" hidden>
+    <span id="depsBannerText"></span>
+    <button type="button" class="linkish" id="depsDetails">See About</button>
+  </div>
+
+  <section class="card" id="aboutCard" hidden>
+    <h2>About</h2>
+    <dl class="about" id="aboutList"></dl>
+    <div class="about-sub">System packages</div>
+    <table class="deps">
+      <thead><tr><th>Program</th><th>Status</th><th>Location or how to install</th></tr></thead>
+      <tbody id="depsBody"></tbody>
+    </table>
+    <div class="row" style="margin-top:12px">
+      <button type="button" id="recheckDeps">Re-check</button>
+      <span class="hint">Installed something just now? Re-check to pick it up.</span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>1 · Your Canvas</h2>
+    <label class="field">
+      <span>Canvas URL: your school's address for all courses, or one course's address</span>
+      <input type="text" id="url" placeholder="https://canvas.example.edu" autocomplete="off" spellcheck="false">
+    </label>
+    <div class="row">
+      <label class="field grow" style="margin:0">
+        <span>Cookies file</span>
+        <input type="text" id="cookies" spellcheck="false">
+      </label>
+      <div style="align-self:flex-end">
+        <button type="button" id="loginBtn" class="lockable">Log in…</button>
+      </div>
+    </div>
+    <p class="hint" id="cookieHint"></p>
+  </section>
+
+  <section class="card" id="coursesCard">
+    <h2>2 · Courses</h2>
+    <div class="row">
+      <button type="button" id="loadCourses" class="lockable">Load my courses</button>
+      <span class="hint" id="coursesHint">Leave unloaded to download every course.</span>
+    </div>
+    <div class="courses" id="courseList" hidden></div>
+  </section>
+
+  <section class="card">
+    <h2>3 · What to download</h2>
+    <div class="checks" id="types">
+      <label><input type="checkbox" data-k="a" checked> Assignments</label>
+      <label><input type="checkbox" data-k="m" checked> Modules</label>
+      <label><input type="checkbox" data-k="q" checked> Quizzes</label>
+      <label><input type="checkbox" data-k="v" checked> Videos (Panopto)</label>
+      <label><input type="checkbox" data-k="s" checked> Study.Net materials</label>
+      <label><input type="checkbox" data-k="z" checked> Zoom cloud recordings</label>
+    </div>
+    <label class="field" style="margin-top:14px">
+      <span>Save into folder</span>
+      <input type="text" id="output" spellcheck="false">
+    </label>
+    <details>
+      <summary>More options</summary>
+      <div class="extras" id="extras">
+        <label><input type="checkbox" data-k="t"><span>Transcribe downloaded videos</span></label>
+        <label><input type="checkbox" data-k="report"><span>Write a CSV report of downloaded files</span></label>
+        <label><input type="checkbox" data-k="wiki"><span>Organize as an LLM Wiki<small>raw/, wiki/ and index.md</small></span></label>
+        <label><input type="checkbox" data-k="octarine"><span>Organize as an Octarine workspace</span></label>
+        <label><input type="checkbox" data-k="dryRun"><span>Dry run<small>Check which articles and files are reachable, download nothing</small></span></label>
+        <label><input type="checkbox" data-k="fresh"><span>Fresh run<small>Wipe each course folder and download everything again</small></span></label>
+        <label><input type="checkbox" data-k="force"><span>Force<small>Download files again even when they're marked complete</small></span></label>
+        <label><input type="checkbox" data-k="prune"><span>Prune<small>Delete local files whose source is gone from the course</small></span></label>
+      </div>
+    </details>
+    <div class="row" style="margin-top:16px">
+      <button type="button" class="primary lockable" id="startBtn">Start download</button>
+      <button type="button" class="lockable" id="retranscribeBtn">Re-transcribe downloaded videos</button>
+      <span class="hint" id="formErr"></span>
+    </div>
+  </section>
+
+  <section class="card" id="runCard" hidden>
+    <h2 id="runTitle">Progress</h2>
+    <div class="status"><span class="spinner" id="spin"></span><span id="statusText"></span></div>
+    <div class="sub" id="courseLine"></div>
+    <div class="wait" id="waitLine"></div>
+    <div class="prog" id="dlProg" hidden><div class="name"></div><div class="bar"><i></i></div><div class="meta"></div></div>
+    <div class="prog" id="trProg" hidden><div class="name"></div><div class="bar"><i></i></div><div class="meta"></div></div>
+    <div class="prompt" id="promptBox" hidden>
+      <p id="promptText"></p>
+      <button type="button" class="primary" id="continueBtn">I'm signed in — continue</button>
+    </div>
+    <div class="result" id="result" hidden>
+      <b id="resultText"></b>
+      <button type="button" id="openOut" hidden>Open folder</button>
+    </div>
+    <pre class="log" id="log"></pre>
+  </section>
+</main>
+
+<script>
+(function () {
+  "use strict";
+  var token = new URLSearchParams(location.search).get("t") || "";
+  var $ = function (id) { return document.getElementById(id); };
+  var URL_RE = /^https:\/\/[^/]+(\/courses\/[^/]+)?\/?$/;
+  var courses = null;
+  var running = null;
+  var lastOutput = null;
+  var MAX_LOG = 800;
+
+  function api(path, body) {
+    return fetch(path + "?t=" + encodeURIComponent(token), {
+      method: body === undefined ? "GET" : "POST",
+      headers: { "content-type": "application/json", "x-token": token },
+      body: body === undefined ? undefined : JSON.stringify(body)
+    }).then(function (r) {
+      return r.json().then(function (j) {
+        if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+        return j;
+      });
+    });
+  }
+
+  // ── Form state ─────────────────────────────────────────────────────────────
+  function boxes(containerId) {
+    return Array.prototype.slice.call($(containerId).querySelectorAll("input[type=checkbox]"));
+  }
+  function readForm() {
+    var f = {
+      url: $("url").value.trim().replace(/\/+$/, ""),
+      cookies: $("cookies").value.trim() || "cookies.json",
+      output: $("output").value.trim() || "courses"
+    };
+    boxes("types").concat(boxes("extras")).forEach(function (b) { f[b.dataset.k] = b.checked; });
+    return f;
+  }
+  function savePrefs() {
+    var f = readForm();
+    api("/api/prefs", f).catch(function () {});
+  }
+  function applyPrefs(p) {
+    if (!p) return;
+    if (p.url) $("url").value = p.url;
+    if (p.cookies) $("cookies").value = p.cookies;
+    if (p.output) $("output").value = p.output;
+    boxes("types").concat(boxes("extras")).forEach(function (b) {
+      if (typeof p[b.dataset.k] === "boolean") b.checked = p[b.dataset.k];
+    });
+  }
+  function isCourseUrl() { return /\/courses\/[^/]+$/.test(readForm().url); }
+  function refreshCoursesCard() {
+    var single = isCourseUrl();
+    $("loadCourses").disabled = !!running || single;
+    $("coursesHint").textContent = single
+      ? "This URL points at one course, so only that course is downloaded."
+      : courses ? courses.length + " course(s) found. Untick the ones to skip."
+      : "Leave unloaded to download every course.";
+    $("courseList").hidden = single || !courses;
+  }
+  function checkUrl() {
+    var u = readForm().url;
+    if (!URL_RE.test(u)) {
+      $("formErr").textContent = "Enter a Canvas URL like https://canvas.example.edu first.";
+      $("url").focus();
+      return false;
+    }
+    $("formErr").textContent = "";
+    return true;
+  }
+
+  function lock(on) {
+    Array.prototype.forEach.call(document.querySelectorAll(".lockable"), function (b) { b.disabled = on; });
+    refreshCoursesCard();
+  }
+
+  // ── Courses ────────────────────────────────────────────────────────────────
+  function renderCourses() {
+    var list = $("courseList");
+    list.textContent = "";
+    var all = document.createElement("label");
+    all.className = "all";
+    var allBox = document.createElement("input");
+    allBox.type = "checkbox";
+    allBox.checked = true;
+    all.appendChild(allBox);
+    all.appendChild(document.createTextNode(" All courses"));
+    list.appendChild(all);
+    var items = courses.map(function (c) {
+      var l = document.createElement("label");
+      var b = document.createElement("input");
+      b.type = "checkbox";
+      b.checked = true;
+      b.value = String(c.id);
+      l.appendChild(b);
+      l.appendChild(document.createTextNode(" " + c.name + "  (" + c.id + ")"));
+      list.appendChild(l);
+      b.addEventListener("change", function () {
+        allBox.checked = items.every(function (x) { return x.checked; });
+      });
+      return b;
+    });
+    allBox.addEventListener("change", function () {
+      items.forEach(function (x) { x.checked = allBox.checked; });
+    });
+    refreshCoursesCard();
+  }
+  function selectedCourseIds() {
+    if (!courses || isCourseUrl()) return null;
+    var ids = Array.prototype.slice.call($("courseList").querySelectorAll("label:not(.all) input"))
+      .filter(function (b) { return b.checked; })
+      .map(function (b) { return b.value; });
+    return ids.length === courses.length ? null : ids;
+  }
+
+  $("loadCourses").addEventListener("click", function () {
+    if (!checkUrl()) return;
+    var f = readForm();
+    $("loadCourses").disabled = true;
+    $("coursesHint").textContent = "Fetching your courses…";
+    api("/api/courses", { url: f.url, cookies: f.cookies }).then(function (r) {
+      courses = r.courses;
+      renderCourses();
+    }).catch(function (e) {
+      courses = null;
+      refreshCoursesCard();
+      $("coursesHint").textContent = e.message;
+    });
+  });
+
+  // ── Actions ────────────────────────────────────────────────────────────────
+  function beginRun(title) {
+    $("runCard").hidden = false;
+    $("runTitle").textContent = title;
+    $("result").hidden = true;
+    $("log").textContent = "";
+    $("courseLine").textContent = "";
+    $("waitLine").textContent = "";
+    $("dlProg").hidden = true;
+    $("trProg").hidden = true;
+    $("spin").hidden = false;
+    $("statusText").textContent = "Starting…";
+    $("runCard").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+  function start(path, body, title) {
+    beginRun(title);
+    running = path;
+    lock(true);
+    savePrefs();
+    api(path, body).catch(function (e) {
+      finish({ state: "error", error: e.message });
+    });
+  }
+
+  $("loginBtn").addEventListener("click", function () {
+    if (!checkUrl()) return;
+    var f = readForm();
+    start("/api/login", { url: f.url, cookies: f.cookies }, "Signing in");
+    $("statusText").textContent = "Opening a Chrome window — sign in there";
+  });
+  $("startBtn").addEventListener("click", function () {
+    if (!checkUrl()) return;
+    var f = readForm();
+    if (!["a", "m", "q", "v", "s", "z"].some(function (k) { return f[k]; })) {
+      $("formErr").textContent = "Tick at least one thing to download.";
+      return;
+    }
+    var ids = selectedCourseIds();
+    if (ids && !ids.length) {
+      $("formErr").textContent = "Tick at least one course, or tick All courses.";
+      return;
+    }
+    f.courseIds = ids;
+    lastOutput = f.output;
+    start("/api/scrape", f, f.dryRun ? "Dry run" : "Downloading");
+  });
+  $("retranscribeBtn").addEventListener("click", function () {
+    var f = readForm();
+    lastOutput = f.output;
+    start("/api/retranscribe", { output: f.output }, "Re-transcribing");
+  });
+  $("continueBtn").addEventListener("click", function () {
+    $("continueBtn").disabled = true;
+    api("/api/continue", {}).catch(function () {});
+  });
+  $("openOut").addEventListener("click", function () {
+    api("/api/open", { path: lastOutput || readForm().output }).catch(function () {});
+  });
+  function showAbout() {
+    $("aboutCard").hidden = false;
+    loadInfo();
+    $("aboutCard").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+  $("aboutBtn").addEventListener("click", function () {
+    if ($("aboutCard").hidden) showAbout();
+    else $("aboutCard").hidden = true;
+  });
+  $("depsDetails").addEventListener("click", showAbout);
+  $("recheckDeps").addEventListener("click", function () {
+    $("recheckDeps").disabled = true;
+    loadInfo().then(function () { $("recheckDeps").disabled = false; }, function () { $("recheckDeps").disabled = false; });
+  });
+  $("url").addEventListener("input", function () { courses = null; refreshCoursesCard(); });
+  ["url", "cookies", "output"].forEach(function (id) { $(id).addEventListener("change", savePrefs); });
+  boxes("types").concat(boxes("extras")).forEach(function (b) { b.addEventListener("change", savePrefs); });
+
+  function finish(evt) {
+    running = null;
+    lock(false);
+    $("spin").hidden = true;
+    $("promptBox").hidden = true;
+    $("dlProg").hidden = true;
+    $("trProg").hidden = true;
+    $("waitLine").textContent = "";
+    var r = $("result");
+    r.hidden = false;
+    if (evt.state === "error") {
+      r.className = "result err";
+      $("statusText").textContent = "Stopped";
+      $("resultText").textContent = evt.error;
+      $("openOut").hidden = true;
+    } else {
+      var res = evt.result || {};
+      var partial = res.failedCourses && res.failedCourses.length;
+      r.className = partial ? "result err" : "result ok";
+      $("statusText").textContent = "Finished";
+      if (evt.kind === "login") {
+        $("resultText").textContent = "Signed in — your cookies are saved.";
+        $("openOut").hidden = true;
+        loadInfo();
+      } else {
+        $("resultText").textContent = res.text || "Done.";
+        if (res.outputDir) lastOutput = res.outputDir;
+        $("openOut").hidden = false;
+      }
+    }
+  }
+
+  // ── Progress ───────────────────────────────────────────────────────────────
+  function fmtBytes(n) {
+    if (n == null) return "";
+    var u = ["B", "KB", "MB", "GB", "TB"], i = 0, v = n;
+    while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+    return (i === 0 ? v : v.toFixed(1)) + " " + u[i];
+  }
+  function fmtTime(s) {
+    if (s == null) return "";
+    var t = Math.max(0, Math.round(s));
+    return Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0");
+  }
+  function showProg(el, p) {
+    if (!p) { el.hidden = true; return; }
+    el.hidden = false;
+    var tr = p.scope === "transcribe";
+    var seq = p.count && p.count > 1 ? " [" + (p.index || "?") + "/" + p.count + "]" : "";
+    el.querySelector(".name").textContent = (tr ? "Transcribing" : p.scope === "video" ? "Video" : "File") + seq + ": " + (p.name || "");
+    var bar = el.querySelector(".bar");
+    if (p.percent == null) {
+      bar.className = "bar indet";
+      bar.firstChild.style.width = "";
+    } else {
+      bar.className = "bar";
+      bar.firstChild.style.width = Math.max(0, Math.min(100, p.percent)) + "%";
+    }
+    var meta = [];
+    if (p.percent != null) meta.push(Math.floor(p.percent) + "%");
+    if (tr) {
+      if (p.elapsed != null) meta.push(fmtTime(p.elapsed) + " elapsed");
+    } else {
+      if (p.total) meta.push(fmtBytes(p.received) + " of " + fmtBytes(p.total));
+      else if (p.received != null) meta.push(fmtBytes(p.received));
+      if (p.speed) meta.push(fmtBytes(p.speed) + "/s");
+      if (p.eta != null) meta.push(fmtTime(p.eta) + " left");
+    }
+    el.querySelector(".meta").textContent = meta.join(" · ");
+  }
+  var status = { label: "", index: 0, total: 0 };
+  function onProgress(evt) {
+    if (evt.type === "start") {
+      status.total = evt.total;
+      status.label = evt.mode === "single" ? "Downloading course" : "Downloading courses";
+    } else if (evt.type === "course") {
+      status.index = evt.index; status.total = evt.total;
+      $("courseLine").textContent = evt.name || evt.url || "";
+      showProg($("dlProg"), null); showProg($("trProg"), null);
+    } else if (evt.type === "phase") {
+      var c = $("courseLine").textContent.split(" — ")[0];
+      $("courseLine").textContent = c + (evt.label ? " — " + evt.label : "");
+      showProg($("dlProg"), null); showProg($("trProg"), null);
+    } else if (evt.type === "download") {
+      if (evt.scope === "transcribe") showProg($("trProg"), evt.phase === "done" ? null : evt);
+      else if (evt.phase === "done" && evt.scope === "file") showProg($("dlProg"), null);
+      else showProg($("dlProg"), evt);
+    }
+    if (status.label) {
+      $("statusText").textContent = status.label + (status.total ? " (" + status.index + " of " + status.total + ")" : "");
+    }
+  }
+
+  function appendLog(level, lines) {
+    var log = $("log");
+    var follow = log.scrollTop + log.clientHeight >= log.scrollHeight - 20;
+    lines.forEach(function (line) {
+      var s = document.createElement("span");
+      if (level === "ERROR" || level === "WARNING") s.className = level;
+      s.textContent = line + "\n";
+      log.appendChild(s);
+    });
+    while (log.childNodes.length > MAX_LOG) log.removeChild(log.firstChild);
+    if (follow) log.scrollTop = log.scrollHeight;
+  }
+
+  // ── Events from the server ────────────────────────────────────────────────
+  function connect() {
+    var es = new EventSource("/api/events?t=" + encodeURIComponent(token));
+    es.onmessage = function (m) {
+      var evt = JSON.parse(m.data);
+      if (evt.type === "log") appendLog(evt.level, evt.lines);
+      else if (evt.type === "progress") onProgress(evt.evt);
+      else if (evt.type === "wait") $("waitLine").textContent = evt.text || "";
+      else if (evt.type === "prompt") {
+        $("promptBox").hidden = !evt.message;
+        $("promptText").textContent = evt.message || "";
+        $("continueBtn").disabled = false;
+        if (evt.message) $("statusText").textContent = "Waiting for you to sign in";
+      } else if (evt.type === "job" && evt.state !== "running") finish(evt);
+      else if (evt.type === "hello" && evt.busy && !running) {
+        // Page reloaded mid-run: show the run panel and keep the form locked.
+        running = evt.busy;
+        beginRun("In progress");
+        lock(true);
+      }
+    };
+  }
+
+  function loadInfo() {
+    return api("/api/info").then(function (info) {
+      $("where").textContent = "Working folder: " + info.workDir;
+      $("noChrome").hidden = !!info.chrome;
+      if (!$("cookies").value) $("cookies").value = info.defaults.cookies;
+      if (!$("output").value) $("output").value = info.defaults.output;
+      $("cookieHint").textContent = info.cookiesFound
+        ? "Found a saved cookies file. Log in again if downloads say you're signed out."
+        : "No cookies yet: click Log in…, sign in to Canvas in the window that opens, then come back.";
+      var dl = $("aboutList");
+      dl.textContent = "";
+      [["Version", info.version], ["Node", info.node], ["Platform", info.platform], ["OS", info.os],
+       ["Working folder", info.workDir], ["Chrome", info.chrome || "not found"]].forEach(function (kv) {
+        var dt = document.createElement("dt"); dt.textContent = kv[0];
+        var dd = document.createElement("dd"); dd.textContent = kv[1];
+        dl.appendChild(dt); dl.appendChild(dd);
+      });
+      renderDeps(info.deps || []);
+      var missing = (info.deps || []).filter(function (d) { return !d.found && d.level !== "optional" && d.id !== "chrome"; });
+      $("depsBanner").hidden = !missing.length;
+      $("depsBannerText").textContent = "Not installed: " + missing.map(function (d) {
+        return d.name + " (needed for " + d.neededFor + ")";
+      }).join("; ") + ". ";
+      return info;
+    });
+  }
+
+  function renderDeps(list) {
+    var body = $("depsBody");
+    body.textContent = "";
+    list.forEach(function (d) {
+      var tr = document.createElement("tr");
+      var name = document.createElement("td");
+      name.textContent = d.name;
+      var why = document.createElement("div");
+      why.className = "why";
+      why.textContent = "For " + d.neededFor;
+      name.appendChild(why);
+
+      var st = document.createElement("td");
+      var pill = document.createElement("span");
+      if (d.found) {
+        pill.className = "pill ok";
+        pill.textContent = d.version ? "Installed · " + d.version : "Installed";
+      } else {
+        pill.className = "pill " + (d.level === "required" ? "err" : d.level === "recommended" ? "warn" : "muted");
+        pill.textContent = "Missing · " + d.level;
+      }
+      st.appendChild(pill);
+
+      var loc = document.createElement("td");
+      if (d.found) {
+        var p = document.createElement("div");
+        p.className = "path";
+        p.textContent = d.path;
+        loc.appendChild(p);
+        if (d.detail) {
+          var det = document.createElement("div");
+          det.className = "why";
+          det.textContent = d.detail;
+          loc.appendChild(det);
+        }
+      } else {
+        if (d.detail) {
+          var det2 = document.createElement("div");
+          det2.className = "why";
+          det2.textContent = d.detail;
+          loc.appendChild(det2);
+        }
+        var inst = document.createElement("div");
+        inst.className = "path";
+        inst.textContent = d.install;
+        loc.appendChild(inst);
+      }
+      tr.appendChild(name);
+      tr.appendChild(st);
+      tr.appendChild(loc);
+      body.appendChild(tr);
+    });
+  }
+
+  loadInfo().then(function (info) {
+    applyPrefs(info.prefs);
+    var hashUrl = new URLSearchParams(location.hash.slice(1)).get("url");
+    if (hashUrl) $("url").value = hashUrl;
+    refreshCoursesCard();
+    connect();
+  }).catch(function (e) {
+    document.body.textContent = "Couldn't reach Canvas Scraper: " + e.message;
+  });
+})();
+</script>
+</body>
+</html>`;
+
+export default { PAGE_HTML };

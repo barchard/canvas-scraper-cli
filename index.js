@@ -10,6 +10,8 @@ import { runImport } from "./core/import.js";
 import { importCookies } from "./core/cookieImport.js";
 import { renderTui } from "./tui/app.js";
 import { ensureChrome } from "./core/chrome.js";
+import { runGui, shouldUseGui, launchedFromExplorer } from "./gui/launch.js";
+import pkg from "./package.json" with { type: "json" };
 
 const argDef = [
   {
@@ -197,6 +199,10 @@ program.option(
 );
 program.option("--tui", "run with the interactive terminal UI (Ink)");
 program.option(
+  "--gui",
+  "open the desktop window instead of the terminal UI (the default when not started from a terminal)"
+);
+program.option(
   "--login",
   "open a browser to log in and capture cookies before scraping"
 );
@@ -372,6 +378,28 @@ async function promptForMatches(worklist, files, _log, { gapLabel }) {
 
 program.action(async (url, options) => {
   try {
+    // The desktop GUI: asked for with --gui, or picked automatically when
+    // there's no terminal to draw on (a double-clicked .app/.exe). Flag-driven
+    // runs (a URL plus content flags) always stay on the command line. The GUI
+    // checks for Chrome itself and explains in the window if it's missing.
+    const interactive =
+      options.gui || !url ||
+      !(options.a || options.m || options.q || options.v || options.s || options.z ||
+        options.all || options.login || options.courses || options.dryRun || options.tui);
+    if (interactive) {
+      const isTTY = !!(process.stdin.isTTY && process.stdout.isTTY);
+      const gui = shouldUseGui({
+        gui: options.gui,
+        tui: options.tui,
+        isTTY,
+        fromExplorer: isTTY && !options.gui && launchedFromExplorer(),
+      });
+      if (gui) {
+        await runGui({ url, version: pkg.version, fromTerminal: isTTY });
+        process.exit(0);
+      }
+    }
+
     // Every flow drives a real Chrome; fail early with install help if absent.
     ensureChrome();
 

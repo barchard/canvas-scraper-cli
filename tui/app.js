@@ -12,6 +12,12 @@ import { launchBrowser } from "../core/browser.js";
 import helpers from "../scrapers/helpers.js";
 import waits, { formatWait } from "../scrapers/waits.js";
 import { retranscribeAll } from "../core/transcribe.js";
+import {
+  checkDependencies,
+  addVersions,
+  summarizeDependencies,
+  dependencyLines,
+} from "../core/deps.js";
 
 // Written with React.createElement (no JSX) so the app needs no build/transform
 // step and stays friendly to the nexe binary packaging.
@@ -61,6 +67,29 @@ function getAboutInfo() {
     `Platform: ${process.platform} ${process.arch}`,
     `OS: ${os.type()} ${os.release()}`,
   ];
+}
+
+const TONE_COLOR = { ok: "green", warn: "yellow", error: "red", muted: undefined };
+
+/** The "System packages" block on the About screen: one entry per tool. */
+function dependencyBlock(list) {
+  return h(
+    Box,
+    { flexDirection: "column", marginTop: 1 },
+    h(Text, { bold: true }, "System packages"),
+    ...dependencyLines(list).map((line, i) =>
+      h(
+        Box,
+        { key: i, flexDirection: "column" },
+        h(
+          Text,
+          { color: TONE_COLOR[line.tone], dimColor: line.tone === "muted" },
+          `${line.mark} ${line.text}`
+        ),
+        line.sub ? h(Text, { dimColor: true, wrap: "truncate-end" }, `    ${line.sub}`) : null
+      )
+    )
+  );
 }
 
 /** Formats a byte count as a short human-readable string (e.g. "1.4 GB"). */
@@ -398,6 +427,15 @@ function App({ url, options = {}, onFinish, run = runScrape, login = runLogin })
   const [error, setError] = React.useState(null);
   const [summary, setSummary] = React.useState(null);
   const [awaitingEnter, setAwaitingEnter] = React.useState(false);
+  // System packages (Chrome, yt-dlp, ffmpeg, …): a quick PATH check up front for
+  // the menu summary; About re-checks and adds versions.
+  const [deps, setDeps] = React.useState(() => {
+    try {
+      return checkDependencies();
+    } catch {
+      return null;
+    }
+  });
 
   const enterResolver = React.useRef(null);
   const loginStarted = React.useRef(false);
@@ -432,6 +470,26 @@ function App({ url, options = {}, onFinish, run = runScrape, login = runLogin })
     },
     { isActive: step === "about" }
   );
+
+  // Entering About re-checks the system packages (something may have been
+  // installed since) and fills in their versions in the background.
+  React.useEffect(() => {
+    if (step !== "about") return undefined;
+    let cancelled = false;
+    let list;
+    try {
+      list = checkDependencies();
+    } catch {
+      return undefined;
+    }
+    setDeps(list);
+    addVersions(list.map((d) => ({ ...d }))).then((withVersions) => {
+      if (!cancelled) setDeps(withVersions);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [step]);
 
   // Spinner animation (only while something is running).
   React.useEffect(() => {
@@ -774,6 +832,7 @@ function App({ url, options = {}, onFinish, run = runScrape, login = runLogin })
       Box,
       { flexDirection: "column" },
       ...getAboutInfo().map((line, i) => h(Text, { key: i }, line)),
+      deps ? dependencyBlock(deps) : null,
       h(
         Box,
         { marginTop: 1 },
@@ -868,6 +927,22 @@ function App({ url, options = {}, onFinish, run = runScrape, login = runLogin })
         )
       : null;
 
+  // Under the main menu: a one-line system packages summary, yellow when
+  // something a download needs is missing.
+  const depsSummary = !done && step === "menu" && deps ? summarizeDependencies(deps) : null;
+  const depsLine = depsSummary
+    ? h(
+        Box,
+        { marginTop: 1 },
+        h(
+          Text,
+          { color: depsSummary.ok ? undefined : "yellow", dimColor: depsSummary.ok },
+          `${depsSummary.ok ? "✔" : "!"} ${depsSummary.text}` +
+            (deps.some((d) => !d.found) ? " (details in About)" : "")
+        )
+      )
+    : null;
+
   const courseLine =
     !done && step === "scraping" && status.course
       ? h(
@@ -939,6 +1014,7 @@ function App({ url, options = {}, onFinish, run = runScrape, login = runLogin })
     { flexDirection: "column" },
     header,
     h(Box, { marginTop: 1 }, view),
+    depsLine,
     promptLine,
     courseLine,
     waitLine,
