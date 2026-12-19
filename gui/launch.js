@@ -9,6 +9,7 @@ import { runLogin } from "../core/login.js";
 import { launchBrowser } from "../core/browser.js";
 import { retranscribeAll } from "../core/transcribe.js";
 import { findChrome } from "../core/chrome.js";
+import { openUrl } from "../core/openUrl.js";
 import { addCommonToolDirs, checkDependencies, addVersions, summarizeDependencies } from "../core/deps.js";
 import helpers from "../scrapers/helpers.js";
 import waits, { formatWait } from "../scrapers/waits.js";
@@ -215,6 +216,7 @@ export async function runGui({ url, version = "unknown", fromTerminal = false } 
       retranscribe: (output, hooks) => withSinks(hooks, () => retranscribeAll(output)),
       listCourses: (u, cookies, hooks) => withSinks(hooks, () => listCourses(u, cookies)),
       openPath,
+      openUrl,
       waitText: () => formatWait(waits.describe()),
       describeSummary: describeCourseSummary,
       loadPrefs: () => {

@@ -261,3 +261,114 @@ test("a failing job reports its error message", async () => {
     assert.equal(events.find((e) => e.state === "error").error, "no videos folder");
   });
 });
+
+// ── Blocked links ────────────────────────────────────────────────────────────
+
+const BLOCKED = "https://www.economist.com/finance/2026/01/01/article?a=1&b=2";
+
+test("blocked links stream to the page and only those can be opened", async () => {
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const opened = [];
+  const actions = {
+    scrape: async (url, options, hooks) => {
+      hooks.onProgress({
+        type: "blocked",
+        url: BLOCKED,
+        host: "economist.com",
+        kind: "bot",
+        reason: "bot-blocked: economist.com blocked the automated browser",
+        courseName: "Econ",
+      });
+      await gate;
+      return { outputDir: options.output, courseCount: 1, failedCourses: [] };
+    },
+    openUrl: (u) => {
+      opened.push(u);
+      return true;
+    },
+  };
+  await withServer(actions, async (base) => {
+    const got = listen(base, "tok", (evs) => evs.some((e) => e.type === "blocked"));
+    await new Promise((r) => setTimeout(r, 50));
+    await request(base, "/api/scrape", { method: "POST", token: "tok", body: { url: URL } });
+    const events = await got;
+    assert.ok(events.some((e) => e.type === "blocked-reset"));
+    const item = events.find((e) => e.type === "blocked").item;
+    assert.deepEqual(item, {
+      url: BLOCKED,
+      host: "economist.com",
+      kind: "bot",
+      reason: "bot-blocked: economist.com blocked the automated browser",
+      courseName: "Econ",
+    });
+    // A blocked event is not also sent as generic progress.
+    assert.ok(!events.some((e) => e.type === "progress" && e.evt.type === "blocked"));
+
+    // A page that (re)connects gets the list back.
+    const hello = (await listen(base, "tok", (evs) => evs.some((e) => e.type === "hello"))).find(
+      (e) => e.type === "hello"
+    );
+    assert.deepEqual(hello.blocked.map((b) => b.url), [BLOCKED]);
+
+    const ok = await request(base, "/api/open-url", { method: "POST", token: "tok", body: { url: BLOCKED } });
+    assert.deepEqual(ok.json, { ok: true });
+    for (const url of ["https://evil.example.com/", "file:///etc/passwd", 42]) {
+      const r = await request(base, "/api/open-url", { method: "POST", token: "tok", body: { url } });
+      assert.deepEqual(r.json, { ok: false });
+    }
+    assert.deepEqual(opened, [BLOCKED]);
+
+    const noToken = await request(base, "/api/open-url", { method: "POST", body: { url: BLOCKED } });
+    assert.equal(noToken.status, 403);
+    release();
+  });
+});
+
+test("the page lists blocked links with a panel and Open all", () => {
+  assert.match(PAGE_HTML, /id="blockedCard"/);
+  assert.match(PAGE_HTML, /id="openAllBlocked"/);
+  assert.match(PAGE_HTML, /\/api\/open-url/);
+});
+
+// ── Canvas course links ──────────────────────────────────────────────────────
+
+test("listed and scraped courses get Canvas links the page can open", async () => {
+  const opened = [];
+  const actions = {
+    listCourses: async () => [
+      { id: 38543, name: "Organizations Lab" },
+      { id: 38545, name: "Global Strategy" },
+    ],
+    scrape: async (url, options, hooks) => {
+      hooks.onProgress({ type: "course", index: 1, total: 1, name: "Econ", url: `${URL}/courses/777` });
+      return { outputDir: options.output, courseCount: 1, failedCourses: [] };
+    },
+    openUrl: (u) => opened.push(u) > 0,
+  };
+  await withServer(actions, async (base) => {
+    const r = await request(base, "/api/courses", { method: "POST", token: "tok", body: { url: URL } });
+    assert.deepEqual(r.json.courses[0], {
+      id: 38543,
+      name: "Organizations Lab",
+      url: `${URL}/courses/38543`,
+    });
+    const open = (url) => request(base, "/api/open-url", { method: "POST", token: "tok", body: { url } });
+    assert.deepEqual((await open(`${URL}/courses/38545`)).json, { ok: true });
+    // Not a course the server listed.
+    assert.deepEqual((await open(`${URL}/courses/1`)).json, { ok: false });
+
+    const done = listen(base, "tok", (evs) => evs.some((e) => e.type === "job" && e.state === "done"));
+    await new Promise((res) => setTimeout(res, 50));
+    await request(base, "/api/scrape", { method: "POST", token: "tok", body: { url: URL } });
+    const events = await done;
+    assert.ok(events.some((e) => e.type === "progress" && e.evt.url === `${URL}/courses/777`));
+    assert.deepEqual((await open(`${URL}/courses/777`)).json, { ok: true });
+    assert.deepEqual(opened, [`${URL}/courses/38545`, `${URL}/courses/777`]);
+  });
+});
+
+test("the page links course names to Canvas", () => {
+  assert.match(PAGE_HTML, /id="courseLink"/);
+  assert.match(PAGE_HTML, /Open in Canvas/);
+});

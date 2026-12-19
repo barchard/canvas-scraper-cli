@@ -4,7 +4,7 @@ import { execSync } from "child_process";
 import { fileURLToPath } from "url";
 import path from "path";
 import React from "react";
-import { render, Box, Text, useApp, useInput } from "ink";
+import { render, Box, Text, useApp, useInput, useStdin } from "ink";
 
 import { runScrape, parseTarget, readCookies, describeCourseSummary } from "../core/scrape.js";
 import { runLogin } from "../core/login.js";
@@ -12,6 +12,7 @@ import { launchBrowser } from "../core/browser.js";
 import helpers from "../scrapers/helpers.js";
 import waits, { formatWait } from "../scrapers/waits.js";
 import { retranscribeAll } from "../core/transcribe.js";
+import { openUrl as openInBrowser, terminalLink } from "../core/openUrl.js";
 import {
   checkDependencies,
   addVersions,
@@ -26,6 +27,7 @@ const h = React.createElement;
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const MAX_LOGS = 14; // how many recent log lines to keep on screen
 const LIST_WINDOW = 12; // how many list items to show at once
+const MAX_BLOCKED_SHOWN = 8; // blocked links listed on screen (all are in report-skipped.csv)
 
 const URL_RE = /^https:\/\/[^/]+(\/courses\/[^/]+)?\/?$/;
 
@@ -369,7 +371,7 @@ function MultiSelectPrompt({ message, items, onSubmit, selectAllLabel, validate 
 
 // ── The unified app: wizard steps → login → scrape, all in one Ink render ────
 
-function App({ url, options = {}, onFinish, run = runScrape, login = runLogin }) {
+function App({ url, options = {}, onFinish, run = runScrape, login = runLogin, openUrl = openInBrowser }) {
   const { exit } = useApp();
 
   // Everything the run needs is collected here. In flag/--tui mode it's seeded
@@ -427,6 +429,11 @@ function App({ url, options = {}, onFinish, run = runScrape, login = runLogin })
   const [error, setError] = React.useState(null);
   const [summary, setSummary] = React.useState(null);
   const [awaitingEnter, setAwaitingEnter] = React.useState(false);
+  // Links a paywall or bot wall stopped, listed (clickable) so the user can
+  // open each in their own browser and save it by hand.
+  const [blocked, setBlocked] = React.useState([]);
+  const [openedBlocked, setOpenedBlocked] = React.useState(0);
+  const { isRawModeSupported } = useStdin();
   // System packages (Chrome, yt-dlp, ffmpeg, …): a quick PATH check up front for
   // the menu summary; About re-checks and adds versions.
   const [deps, setDeps] = React.useState(() => {
@@ -612,7 +619,11 @@ function App({ url, options = {}, onFinish, run = runScrape, login = runLogin })
       },
       onProgress: (evt) => {
         if (cancelled) return;
-        if (evt.type === "start") {
+        if (evt.type === "blocked") {
+          if (evt.url) {
+            setBlocked((prev) => (prev.some((b) => b.url === evt.url) ? prev : [...prev, evt]));
+          }
+        } else if (evt.type === "start") {
           setStatus((s) => ({
             ...s,
             total: evt.total,
@@ -691,17 +702,35 @@ function App({ url, options = {}, onFinish, run = runScrape, login = runLogin })
     };
   }, [step]);
 
+  // A finished scrape with blocked links stays open (when keys can be read) so
+  // the user can press o to open them all in their browser.
+  const holdForBlocked = done && !error && step === "scraping" && blocked.length > 0 && !!isRawModeSupported;
+  const [released, setReleased] = React.useState(false);
+
+  useInput(
+    (input, key) => {
+      if (input === "o" || input === "O") {
+        let n = 0;
+        for (const b of blocked) if (openUrl(b.url)) n++;
+        setOpenedBlocked(n);
+      } else if (key.return || key.escape || input === "q" || input === "Q") {
+        setReleased(true);
+      }
+    },
+    { isActive: holdForBlocked && !released }
+  );
+
   // Let the final frame paint, then exit cleanly. The error (if any) is reported
   // through onFinish rather than exit() — passing an Error to Ink's exit() would
   // reject waitUntilExit() and dump a stack trace over the rendered UI.
   React.useEffect(() => {
-    if (!done) return undefined;
+    if (!done || (holdForBlocked && !released)) return undefined;
     const t = setTimeout(() => {
       if (onFinish) onFinish(error || null);
       exit();
     }, 120);
     return () => clearTimeout(t);
-  }, [done]);
+  }, [done, holdForBlocked, released]);
 
   // ── Wizard step handlers ───────────────────────────────────────────────────
 
@@ -987,6 +1016,49 @@ function App({ url, options = {}, onFinish, run = runScrape, login = runLogin })
       )
     : null;
 
+  const blockedBox =
+    step === "scraping" && blocked.length
+      ? h(
+          Box,
+          {
+            flexDirection: "column",
+            marginTop: 1,
+            borderStyle: "round",
+            borderColor: "yellow",
+            paddingX: 1,
+          },
+          h(
+            Text,
+            { color: "yellow", bold: true },
+            `Needs your browser (${blocked.length}) — a paywall or bot check stopped these`
+          ),
+          ...blocked.slice(0, MAX_BLOCKED_SHOWN).map((b) =>
+            h(
+              Text,
+              { key: b.url, wrap: "truncate-end" },
+              h(Text, { color: b.kind === "paywall" ? "yellow" : "red" }, b.kind === "paywall" ? "paywall " : "bot     "),
+              terminalLink(b.url, b.url)
+            )
+          ),
+          blocked.length > MAX_BLOCKED_SHOWN
+            ? h(Text, { dimColor: true }, `+${blocked.length - MAX_BLOCKED_SHOWN} more in report-skipped.csv`)
+            : null,
+          h(
+            Text,
+            { dimColor: true },
+            "Open each in your browser, save it as a PDF, then add it with `canvas-scraper import`."
+          ),
+          holdForBlocked && !released
+            ? h(
+                Text,
+                { color: "cyan" },
+                (openedBlocked ? `Opened ${openedBlocked} link(s). ` : "") +
+                  "Press o to open them all in your browser, or Enter to quit."
+              )
+            : null
+        )
+      : null;
+
   const summaryBox =
     done && !error && summary && summary.retranscribed != null
       ? h(Text, { color: "green" }, `Re-transcribed ${summary.retranscribed} video(s).`)
@@ -1021,7 +1093,8 @@ function App({ url, options = {}, onFinish, run = runScrape, login = runLogin })
     downloadLines,
     transcribeLines,
     logBox,
-    summaryBox
+    summaryBox,
+    blockedBox
   );
 }
 
