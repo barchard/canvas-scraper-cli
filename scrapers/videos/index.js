@@ -23,19 +23,137 @@ function isLtiLanding(u) {
   }
 }
 
+/** Collapses whitespace (including non-breaking spaces) and lower-cases a nav label. */
+export function normLabel(s) {
+  return String(s || "")
+    .replace(/[\s\u00a0\u200b]+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * True if a course nav item launches an external (LTI) tool: an
+ * …/external_tools/<id> link, a `context_external_tool_<id>` tab id, or a tabs
+ * API entry of type "external".
+ */
+export function isExternalToolTab(t) {
+  if (!t) return false;
+  return (
+    /\/external_tools\/\d+/.test(t.href || "") ||
+    /^context_external_tool_\d+$/.test(t.id || "") ||
+    t.type === "external"
+  );
+}
+
+/**
+ * Picks the course's "Videos" tab from a list of nav items
+ * ({ label, href, id?, type?, hidden? }), or null. Prefers an external tool whose
+ * label is exactly `label`, then any external tool whose label mentions videos
+ * or Panopto, then any item labelled exactly `label`. Matching is on the
+ * visible label (case- and whitespace-insensitive): LTI tabs have opaque ids
+ * like `context_external_tool_123`, so the id and href can't say what they are.
+ */
+export function pickVideosTab(tabs, label = "Videos") {
+  const items = (tabs || []).filter((t) => t && t.href);
+  const want = normLabel(label);
+  const tools = items.filter(isExternalToolTab);
+  const byPref = (list) =>
+    list.find((t) => !t.hidden) || list[0] || null;
+  return (
+    byPref(tools.filter((t) => normLabel(t.label) === want)) ||
+    byPref(tools.filter((t) => /\bvideos?\b|panopto/.test(normLabel(t.label)))) ||
+    byPref(items.filter((t) => normLabel(t.label) === want))
+  );
+}
+
+/**
+ * Parses a Canvas `GET /api/v1/courses/:id/tabs` response body into nav items.
+ * Strips Canvas's `while(1);` JSON-hijacking prefix if present. Returns [] for
+ * anything that isn't a tabs array.
+ */
+export function parseTabsResponse(body) {
+  let data;
+  try {
+    data = JSON.parse(String(body || "").replace(/^\s*while\(1\);/, ""));
+  } catch (e) {
+    return [];
+  }
+  if (!Array.isArray(data)) return [];
+  return data
+    .filter((t) => t && (t.html_url || t.full_url))
+    .map((t) => ({
+      id: t.id,
+      label: t.label,
+      href: t.full_url || t.html_url,
+      type: t.type,
+      hidden: !!t.hidden,
+    }));
+}
+
+/** The numeric course id in a Canvas course URL, or null. */
+export function courseIdFromUrl(u) {
+  const m = String(u || "").match(/\/courses\/(\d+)(?:$|[/?#])/);
+  return m ? m[1] : null;
+}
+
+/** Reads the course's left-hand nav items from the rendered course page. */
+async function readNavTabs(page) {
+  // The nav is server-rendered in Canvas, but give a slow page a moment.
+  await page.waitForSelector("#section-tabs a", { timeout: 5000 }).catch(() => {});
+  return page.evaluate(() => {
+    const seen = new Set();
+    const out = [];
+    const anchors = document.querySelectorAll(
+      "#section-tabs a, #left-side nav a, a[class*='context_external_tool_']"
+    );
+    for (const a of anchors) {
+      if (!a.href || seen.has(a.href)) continue;
+      seen.add(a.href);
+      const clone = a.cloneNode(true);
+      clone.querySelectorAll(".screenreader-only").forEach((n) => n.remove());
+      const label =
+        (clone.textContent || "").trim() ||
+        a.getAttribute("aria-label") ||
+        a.getAttribute("title") ||
+        "";
+      const cls = (a.className && String(a.className)) || "";
+      const idm = cls.match(/context_external_tool_\d+/);
+      out.push({ label, href: a.href, id: idm ? idm[0] : null });
+    }
+    return out;
+  });
+}
+
+/** Lists the course's tabs via the Canvas API, from inside the course page (its session). */
+async function readApiTabs(page, courseUrl) {
+  const id = courseIdFromUrl(courseUrl);
+  if (!id) return [];
+  const body = await page.evaluate(async (id) => {
+    const r = await fetch(`/api/v1/courses/${id}/tabs?per_page=100`, {
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    });
+    return r.ok ? r.text() : "";
+  }, id);
+  const origin = new URL(courseUrl).origin;
+  return parseTabsResponse(body).map((t) => ({ ...t, href: new URL(t.href, origin).href }));
+}
+
 /**
  * Finds the course's "Videos" navigation tab (an external-tool launch, typically
- * Panopto) and returns its absolute URL, or null if there isn't one.
+ * Panopto) and returns { url, seen }: its absolute URL (or null) and the nav
+ * labels that were looked at, for the warning when it's missing. Tries the
+ * rendered nav first, then the Canvas tabs API.
  */
-async function findVideosTabUrl(page, label) {
-  return page.evaluate((label) => {
-    const norm = (s) => (s || "").trim().toLowerCase();
-    const links = Array.from(document.querySelectorAll("#section-tabs a"));
-    const isTool = (a) => /\/external_tools\//.test(a.getAttribute("href") || a.href);
-    let match = links.find((a) => norm(a.textContent) === norm(label) && isTool(a));
-    if (!match) match = links.find((a) => norm(a.textContent).includes("video") && isTool(a));
-    return match ? match.href : null;
-  }, label);
+export async function findVideosTab(page, courseUrl, label) {
+  const seen = [];
+  for (const read of [() => readNavTabs(page), () => readApiTabs(page, courseUrl)]) {
+    const tabs = await read().catch(() => []);
+    const hit = pickVideosTab(tabs, label);
+    if (hit) return { url: hit.href, seen };
+    for (const t of tabs) if (t.label && !seen.includes(t.label.trim())) seen.push(t.label.trim());
+  }
+  return { url: null, seen };
 }
 
 /**
@@ -107,13 +225,17 @@ async function scrapeVideos(browser, cookies, url, dir) {
       helpers.print("ERROR", "VIDEOS", "Could not load course page. Skipping...", 0);
       return;
     }
-    const tabUrl = await findVideosTabUrl(coursePage, label).catch(() => null);
+    const { url: tabUrl, seen } = await findVideosTab(coursePage, url, label).catch(() => ({
+      url: null,
+      seen: [],
+    }));
     if (!tabUrl) {
       helpers.print(
         "WARNING",
         "VIDEOS",
         `No "${label}" tab found in the course navigation. Skipping...`,
-        0
+        0,
+        seen.length ? `Tabs seen: ${seen.join(", ")}` : null
       );
       return;
     }
