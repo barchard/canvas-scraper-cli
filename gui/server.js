@@ -1,5 +1,8 @@
 import http from "http";
 import crypto from "crypto";
+import fs from "fs";
+import os from "os";
+import path from "path";
 
 import { PAGE_HTML } from "./page.js";
 
@@ -20,6 +23,8 @@ import { PAGE_HTML } from "./page.js";
  */
 
 const MAX_BODY = 64 * 1024;
+// Largest file the drop zones accept (a long scanned reading can be big).
+const MAX_UPLOAD = 1024 * 1024 * 1024;
 
 /**
  * @typedef {object} GuiActions
@@ -36,6 +41,10 @@ const MAX_BODY = 64 * 1024;
  * @property {(url: string) => boolean} [openUrl] opens a blocked link in the
  *   default browser. Only URLs reported blocked in the latest scrape, and
  *   Canvas course pages the server listed or scraped, reach it.
+ * @property {(srcFile: string, gap: object, opts: {output: string}, hooks: {onLog: Function}) => (object|Promise<object>)} [importFile]
+ *   files a dropped file into the gap a blocked link left (core/import.js
+ *   importToGap). `gap` is the server's own record of that link — URL, course
+ *   and destination folder from the scrape — never anything the page sent.
  * @property {() => (string|null)} [waitText] describes what the scraper is waiting on.
  * @property {(summary: object) => string} [describeSummary]
  * @property {() => (object|null)} [loadPrefs] the form values saved last time.
@@ -60,12 +69,16 @@ export function createGuiServer({ actions, token, onShutdown } = {}) {
   let lastWait = "";
   // Links a paywall or bot wall stopped in the latest scrape. Only these may be
   // opened through /api/open-url, so the endpoint can't open arbitrary URLs.
-  // Kept (url -> item) so a page that reloads gets the list back.
+  // Kept (id -> { item, gap }) so a page that reloads gets the list back:
+  // `item` is what the page sees; `gap` is the server-only record (URL, course,
+  // destination folder, output folder) a file dropped on that link is filed by.
   const blocked = new Map();
+  let importing = 0;
   // Canvas course pages the server has listed or scraped: also openable, so the
   // page can link each course name to the course on Canvas.
   const courseUrls = new Set();
-  const canOpen = (url) => blocked.has(url) || courseUrls.has(url);
+  const canOpen = (url) => courseUrls.has(url) || [...blocked.values()].some((b) => b.item.url === url);
+  const blockedItems = () => [...blocked.values()].map((b) => b.item);
 
   const notifyClients = () => {
     for (const fn of clientListeners) fn(clients.size);
@@ -89,7 +102,7 @@ export function createGuiServer({ actions, token, onShutdown } = {}) {
    * shared helpers object.
    */
   const startJob = (kind, fn) => {
-    if (job) return false;
+    if (job || importing) return false;
     job = { kind, promptResolve: null };
     broadcast({ type: "job", kind, state: "running" });
     if (actions.waitText) {
@@ -177,8 +190,11 @@ export function createGuiServer({ actions, token, onShutdown } = {}) {
           onProgress: (evt) => {
             if (evt && evt.type === "blocked") {
               if (!evt.url) return;
-              const item = pickBlocked(evt);
-              blocked.set(item.url, item);
+              const { item, gap } = pickBlocked(evt, options.output);
+              if (blocked.has(item.id)) return;
+              blocked.set(item.id, { item, gap });
+              // The course heading links to Canvas, so its page may be opened.
+              if (item.courseUrl) courseUrls.add(item.courseUrl);
               broadcast({ type: "blocked", item });
               return;
             }
@@ -252,7 +268,7 @@ export function createGuiServer({ actions, token, onShutdown } = {}) {
         "cache-control": "no-store",
         connection: "keep-alive",
       });
-      res.write(`data: ${JSON.stringify({ type: "hello", busy: job ? job.kind : null, blocked: [...blocked.values()] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ type: "hello", busy: job ? job.kind : null, blocked: blockedItems() })}\n\n`);
       clients.add(res);
       notifyClients();
       const ping = setInterval(() => res.write(": ping\n\n"), 15000);
@@ -262,6 +278,10 @@ export function createGuiServer({ actions, token, onShutdown } = {}) {
         notifyClients();
       });
       return undefined;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/import-file") {
+      return handleImport(req, res, url);
     }
 
     const handler = routes[`${req.method} ${url.pathname}`];
@@ -281,6 +301,64 @@ export function createGuiServer({ actions, token, onShutdown } = {}) {
       return send(res, e.status || 500, { error: e.message || String(e) });
     }
   });
+
+  /**
+   * POST /api/import-file?id=<blocked item id> with the raw file as the body
+   * (application/octet-stream) and its name in the x-filename header. Files it
+   * into the gap that link left, using only the server's record of that gap,
+   * so the page can't choose (or mistype) the course or folder.
+   */
+  async function handleImport(req, res, url) {
+    // Not a CORS-safelisted type, so a cross-site page can't send it without a
+    // preflight we never approve (same guard as the JSON routes).
+    if (!String(req.headers["content-type"] || "").startsWith("application/octet-stream")) {
+      req.resume();
+      return send(res, 415, { error: "expected application/octet-stream" });
+    }
+    const entry = blocked.get(url.searchParams.get("id") || "");
+    if (!entry) {
+      req.resume();
+      return send(res, 404, { error: "That link isn't in this run's blocked list any more. Run the scrape again." });
+    }
+    if (!actions.importFile) {
+      req.resume();
+      return send(res, 501, { error: "Importing isn't available." });
+    }
+    if (job) {
+      req.resume();
+      return send(res, 409, { error: "Wait for the current run to finish, then drop the file again." });
+    }
+    const declared = Number(req.headers["content-length"]);
+    if (Number.isFinite(declared) && declared > MAX_UPLOAD) {
+      req.resume();
+      return send(res, 413, { error: "That file is too large to import." });
+    }
+
+    importing++;
+    let tmpDir = "";
+    try {
+      tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "canvas-scraper-drop-"));
+      const srcFile = path.join(tmpDir, uploadName(req.headers["x-filename"]));
+      await receiveFile(req, srcFile);
+      if (!fs.statSync(srcFile).size) {
+        const e = new Error("That file is empty.");
+        e.status = 400;
+        throw e;
+      }
+      const result = await actions.importFile(srcFile, { ...entry.gap }, { output: entry.gap.output }, { onLog: log });
+      const dest = String((result && result.dest) || "");
+      // `shown`: the file's place relative to the output folder, for the box.
+      const imported = { dest, shown: displayFolder(dest, entry.gap.output, entry.gap.courseName), time: new Date().toISOString() };
+      entry.item.imported = [...(entry.item.imported || []), imported];
+      broadcast({ type: "blocked-imported", id: entry.item.id, imported });
+      return send(res, 200, { ok: true, id: entry.item.id, ...imported });
+    } catch (e) {
+      return send(res, e.status || 500, { error: e.message || String(e) });
+    } finally {
+      importing--;
+      if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
 
   return {
     server,
@@ -313,15 +391,101 @@ export function createGuiServer({ actions, token, onShutdown } = {}) {
 
 const URL_RE = /^https:\/\/[^/]+(\/courses\/[^/]+)?\/?$/;
 
-/** The fields of a blocked-link event the page needs. */
-function pickBlocked(evt) {
-  return {
+/**
+ * Splits a blocked-link event into what the page sees (`item`) and the
+ * server-only record a dropped file is filed by (`gap`). The id is derived from
+ * the URL, course and destination folder, so the same reading linked from two
+ * places gets two drop zones, each filing into its own folder.
+ * @param {object} evt the scraper's blocked event
+ * @param {string} output the scrape's output folder
+ */
+export function pickBlocked(evt, output = "courses") {
+  const gap = {
     url: String(evt.url),
-    host: String(evt.host || ""),
-    kind: evt.kind === "paywall" ? "paywall" : "bot",
     reason: String(evt.reason || ""),
     courseName: String(evt.courseName || ""),
+    courseUrl: String(evt.courseUrl || ""),
+    destDir: String(evt.destDir || ""),
+    output: String(output || "courses"),
   };
+  const id = crypto
+    .createHash("sha256")
+    .update([gap.url, gap.courseUrl, gap.destDir, gap.output].join("\n"))
+    .digest("hex")
+    .slice(0, 16);
+  const item = {
+    id,
+    url: gap.url,
+    host: String(evt.host || ""),
+    kind: evt.kind === "paywall" ? "paywall" : "bot",
+    reason: gap.reason,
+    courseName: gap.courseName,
+    // Groups the page's list by course and links the course heading to Canvas.
+    courseUrl: /^https:\/\//.test(gap.courseUrl) ? gap.courseUrl : "",
+    // Where a dropped file goes, relative to the output folder, so the user can
+    // check it before dropping. (A --wiki/--octarine run files it under raw/ or
+    // .attachments/ once the run has reorganized the output.)
+    folder: displayFolder(gap.destDir, gap.output, gap.courseName),
+  };
+  return { item, gap };
+}
+
+function displayFolder(destDir, output, courseName) {
+  if (destDir) {
+    const rel = path.relative(output, destDir);
+    if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) return rel;
+    return destDir;
+  }
+  return path.join(courseName || "unknown-course", "IMPORTED");
+}
+
+/**
+ * Turns the x-filename header (URI-encoded by the page) into a safe basename:
+ * no folders, no path tricks, never empty.
+ */
+export function uploadName(header) {
+  let name = String(header || "");
+  try {
+    name = decodeURIComponent(name);
+  } catch {
+    /* keep it raw */
+  }
+  name = name.split(/[\\/]/).pop() || "";
+  name = name
+    .replace(/[\x00-\x1f?%*:|"<>]/g, "-")
+    .replace(/^[.\s]+|[.\s]+$/g, "")
+    .slice(0, 200);
+  return name || "imported-file";
+}
+
+/** Streams a request body to `file`, failing past MAX_UPLOAD bytes. */
+function receiveFile(req, file) {
+  return new Promise((resolve, reject) => {
+    const out = fs.createWriteStream(file);
+    let size = 0;
+    let failed = false;
+    const fail = (e) => {
+      if (failed) return;
+      failed = true;
+      out.destroy();
+      req.unpipe(out);
+      req.resume();
+      reject(e);
+    };
+    req.on("data", (c) => {
+      size += c.length;
+      if (size > MAX_UPLOAD) {
+        const e = new Error("That file is too large to import.");
+        e.status = 413;
+        fail(e);
+      }
+    });
+    req.on("error", fail);
+    req.on("aborted", () => fail(new Error("upload cancelled")));
+    out.on("error", fail);
+    out.on("finish", () => (failed ? null : resolve()));
+    req.pipe(out);
+  });
 }
 
 function requireUrl(url) {
@@ -414,4 +578,4 @@ function readJson(req) {
   });
 }
 
-export default { createGuiServer, scrapeOptions, pickPrefs };
+export default { createGuiServer, scrapeOptions, pickPrefs, pickBlocked, uploadName };

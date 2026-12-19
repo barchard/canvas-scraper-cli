@@ -89,6 +89,25 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
   .blocked-list a { color: var(--accent); word-break: break-all; font-weight: 600; }
   .blocked-list .why { color: var(--muted); font-size: 12px; margin-top: 2px; }
   .blocked-list .pill { margin-right: 6px; }
+  .drop {
+    margin-top: 8px; border: 1.5px dashed var(--line); border-radius: 7px; padding: 8px 10px;
+    font-size: 12px; color: var(--muted); display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+  }
+  .drop .msg { flex: 1; min-width: 200px; }
+  .drop .dest { display: block; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; word-break: break-all; color: var(--text); }
+  .drop button { font-size: 12px; padding: 3px 10px; }
+  .drop.over { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); color: var(--text); }
+  .drop.busy { border-style: solid; }
+  .drop.done { border-style: solid; border-color: var(--ok); }
+  .drop.done .msg b { color: var(--ok); }
+  .drop.fail .msg b { color: var(--err); }
+  #blockedList.locked .drop { opacity: .6; }
+  .course-groups { display: grid; gap: 14px; margin-top: 12px; }
+  .course-group .course-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+  .course-group .course-head b { font-size: 14px; }
+  .course-group .course-head .spacer { flex: 1; }
+  .course-group .course-head button { font-size: 12px; padding: 3px 10px; }
+  .course-group .blocked-list { margin-top: 8px; }
   pre.log {
     background: var(--log-bg); border-radius: 7px; padding: 10px; margin: 12px 0 0;
     height: 240px; overflow: auto; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -232,10 +251,11 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
     <h2>Needs your browser (<span id="blockedCount">0</span>)</h2>
     <p class="hint">
       A paywall or bot check stopped these pages. Click one to open it in your default browser,
-      where you're signed in, save it as a PDF, then add it with <code>canvas-scraper import</code>.
+      where you're signed in, and save it as a PDF. Then drop the saved file on that link's box:
+      it's filed into the same course and folder the scraper would have used, shown in the box.
     </p>
     <div class="row"><button type="button" id="openAllBlocked">Open all</button></div>
-    <ul class="blocked-list" id="blockedList"></ul>
+    <div class="course-groups" id="blockedList"></div>
   </section>
 </main>
 
@@ -312,6 +332,7 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
 
   function lock(on) {
     Array.prototype.forEach.call(document.querySelectorAll(".lockable"), function (b) { b.disabled = on; });
+    $("blockedList").classList.toggle("locked", !!on);
     refreshCoursesCard();
   }
 
@@ -378,6 +399,8 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
   var blockedSeen = {};
   function resetBlocked() {
     blockedSeen = {};
+    dropZones = {};
+    courseGroups = {};
     $("blockedList").textContent = "";
     $("blockedCount").textContent = "0";
     $("blockedCard").hidden = true;
@@ -412,9 +435,14 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
     e.preventDefault();
     if (courseLinkUrl) openLink(courseLinkUrl);
   });
+  // One drop zone per blocked link. The page only names the link (its id);
+  // the server files the file by its own record of that link's course and
+  // folder, so a file can't be filed under a different link from here.
+  var dropZones = {};
+  function blockedKey(item) { return item.id || item.url; }
   function addBlocked(item) {
-    if (!item || !item.url || blockedSeen[item.url]) return;
-    blockedSeen[item.url] = true;
+    if (!item || !item.url || blockedSeen[blockedKey(item)]) return;
+    blockedSeen[blockedKey(item)] = item;
     var li = document.createElement("li");
     var pill = document.createElement("span");
     pill.className = "pill " + (item.kind === "paywall" ? "warn" : "err");
@@ -426,17 +454,166 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
     a.addEventListener("click", function (e) { e.preventDefault(); openBlocked(item.url); });
     var why = document.createElement("div");
     why.className = "why";
-    why.textContent = (item.courseName ? item.courseName + " · " : "") + item.reason;
+    why.textContent = item.reason;
     li.appendChild(pill);
     li.appendChild(a);
     li.appendChild(why);
-    $("blockedList").appendChild(li);
+    if (item.id) li.appendChild(dropZone(item));
+    var group = courseGroup(item);
+    group.list.appendChild(li);
+    group.urls.push(item.url);
+    group.count.textContent = String(group.urls.length);
     $("blockedCount").textContent = String(Object.keys(blockedSeen).length);
     $("blockedCard").hidden = false;
+    (item.imported || []).forEach(function (imp) { markImported(item.id, imp); });
+  }
+  // The list is grouped by course, in the order courses first had a blocked
+  // link, so each course's readings are together.
+  var courseGroups = {};
+  function courseGroup(item) {
+    var name = item.courseName || "Other links";
+    var key = (item.courseUrl || "") + "\n" + name;
+    if (courseGroups[key]) return courseGroups[key];
+    var section = document.createElement("section");
+    section.className = "course-group";
+    var head = document.createElement("div");
+    head.className = "course-head";
+    var title = document.createElement("b");
+    title.textContent = name;
+    var count = document.createElement("span");
+    count.className = "pill muted";
+    count.title = "Links in this course that need your browser";
+    head.appendChild(title);
+    head.appendChild(count);
+    if (/^https:\/\//.test(item.courseUrl || "")) head.appendChild(canvasLink(item.courseUrl, "Open in Canvas ↗"));
+    var spacer = document.createElement("span");
+    spacer.className = "spacer";
+    head.appendChild(spacer);
+    var g = { list: document.createElement("ul"), urls: [], count: count };
+    var openThese = document.createElement("button");
+    openThese.type = "button";
+    openThese.textContent = "Open these";
+    openThese.title = "Open this course's links in your default browser";
+    openThese.addEventListener("click", function () {
+      var seen = {};
+      g.urls.forEach(function (u) { if (!seen[u]) { seen[u] = true; openBlocked(u); } });
+    });
+    head.appendChild(openThese);
+    g.list.className = "blocked-list";
+    section.appendChild(head);
+    section.appendChild(g.list);
+    $("blockedList").appendChild(section);
+    courseGroups[key] = g;
+    return g;
+  }
+  function dropZone(item) {
+    var zone = document.createElement("div");
+    zone.className = "drop";
+    zone.setAttribute("data-id", item.id);
+    var msg = document.createElement("div");
+    msg.className = "msg";
+    var status = document.createElement("b");
+    status.textContent = "Drop the saved file here";
+    var dest = document.createElement("span");
+    dest.className = "dest";
+    dest.textContent = "Files into: " + (item.folder || "(course IMPORTED folder)");
+    dest.title = "The folder the scraper would have saved this link into";
+    msg.appendChild(status);
+    msg.appendChild(dest);
+    var input = document.createElement("input");
+    input.type = "file";
+    input.hidden = true;
+    input.multiple = true;
+    var pick = document.createElement("button");
+    pick.type = "button";
+    pick.textContent = "Choose file…";
+    pick.addEventListener("click", function () { input.click(); });
+    input.addEventListener("change", function () {
+      uploadFiles(item, input.files);
+      input.value = "";
+    });
+    zone.appendChild(msg);
+    zone.appendChild(pick);
+    zone.appendChild(input);
+    var depth = 0;
+    zone.addEventListener("dragenter", function (e) {
+      e.preventDefault();
+      depth++;
+      zone.classList.add("over");
+    });
+    zone.addEventListener("dragover", function (e) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = running ? "none" : "copy";
+    });
+    zone.addEventListener("dragleave", function () {
+      depth = Math.max(0, depth - 1);
+      if (!depth) zone.classList.remove("over");
+    });
+    zone.addEventListener("drop", function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      depth = 0;
+      zone.classList.remove("over");
+      uploadFiles(item, e.dataTransfer && e.dataTransfer.files);
+    });
+    dropZones[item.id] = { zone: zone, status: status, dest: dest, folder: dest.textContent, done: [] };
+    return zone;
+  }
+  function setZone(id, state, text) {
+    var z = dropZones[id];
+    if (!z) return;
+    z.zone.classList.remove("busy", "done", "fail");
+    if (state) z.zone.classList.add(state);
+    z.status.textContent = text;
+  }
+  // Uploads one file at a time so each lands (and is reported) in order.
+  function uploadFiles(item, files) {
+    var list = Array.prototype.slice.call(files || []);
+    if (!list.length) return;
+    if (running) {
+      setZone(item.id, "fail", "Wait for the current run to finish, then drop the file again.");
+      return;
+    }
+    var next = function () {
+      var f = list.shift();
+      if (!f) return;
+      setZone(item.id, "busy", "Importing " + f.name + "…");
+      fetch("/api/import-file?t=" + encodeURIComponent(token) + "&id=" + encodeURIComponent(item.id), {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream", "x-token": token, "x-filename": encodeURIComponent(f.name) },
+        body: f
+      }).then(function (r) {
+        return r.json().then(function (j) {
+          if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+          return j;
+        });
+      }).then(function (j) {
+        markImported(item.id, j);
+        next();
+      }).catch(function (e) {
+        setZone(item.id, "fail", "Couldn't import " + f.name + ": " + e.message);
+      });
+    };
+    next();
+  }
+  function markImported(id, imp) {
+    var z = dropZones[id];
+    if (!z || !imp || !imp.dest) return;
+    var shown = imp.shown || imp.dest;
+    if (z.done.indexOf(shown) < 0) z.done.push(shown);
+    setZone(id, "done", "Imported " + z.done.length + " file" + (z.done.length === 1 ? "" : "s") + " · drop another to add it too");
+    z.dest.textContent = z.done.join("\n");
+    z.dest.style.whiteSpace = "pre-wrap";
   }
   $("openAllBlocked").addEventListener("click", function () {
-    Object.keys(blockedSeen).forEach(function (url) { openBlocked(url); });
+    var urls = {};
+    Object.keys(blockedSeen).forEach(function (k) { urls[blockedSeen[k].url] = true; });
+    Object.keys(urls).forEach(function (url) { openBlocked(url); });
   });
+  // A file dropped anywhere but a drop zone would make the window navigate to
+  // it (leaving the app); ignore it instead.
+  window.addEventListener("dragover", function (e) { e.preventDefault(); });
+  window.addEventListener("drop", function (e) { e.preventDefault(); });
 
   function beginRun(title) {
     $("runCard").hidden = false;
@@ -628,6 +805,7 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
       if (evt.type === "log") appendLog(evt.level, evt.lines);
       else if (evt.type === "blocked") addBlocked(evt.item);
       else if (evt.type === "blocked-reset") resetBlocked();
+      else if (evt.type === "blocked-imported") markImported(evt.id, evt.imported);
       else if (evt.type === "progress") onProgress(evt.evt);
       else if (evt.type === "wait") $("waitLine").textContent = evt.text || "";
       else if (evt.type === "prompt") {

@@ -26,8 +26,8 @@ import { loadConfig } from "./config.js";
  *       { type: "course", index, total, name, url }
  *       { type: "phase", label, courseName }
  *       { type: "course-end", index, total }
- *       { type: "blocked", url, host, kind, reason, courseName }
- *         (a paywall or bot wall stopped this link; once per URL)
+ *       { type: "blocked", url, host, kind, reason, courseName, courseUrl, destDir }
+ *         (a paywall or bot wall stopped this link; once per URL and folder)
  *       { type: "done", summary }
  * Omit hooks entirely and it behaves like the original CLI (prints to console).
  */

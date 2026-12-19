@@ -397,6 +397,11 @@ export function detectLayout(output) {
 function remapUnderSubdir(destDir, output, subdir) {
   const rel = path.relative(output, destDir);
   if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+    // A scrape that resumed into an already-reorganized course recorded a
+    // destDir that's under the subdir already (`<output>/raw/<course>/...`);
+    // remapping it again would file the import into `raw/raw/...`.
+    const first = rel.split(/[\\/]/)[0];
+    if (first === subdir) return path.join(output, rel);
     return path.join(output, subdir, rel);
   }
   return path.join(output, subdir, "IMPORTED");
@@ -726,5 +731,68 @@ function reconcileLayout(output, layout, summary) {
   }
 }
 
+/** Whether `child` is `parent` itself or somewhere inside it. */
+function isInside(parent, child) {
+  const rel = path.relative(path.resolve(parent), path.resolve(child));
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+/**
+ * Files one hand-obtained file into the gap it was dropped on: the GUI's
+ * per-link drop zone. Unlike runImport there's no manifest to match: the caller
+ * names the exact gap (a blocked-link event from this run, which carries the
+ * URL, course, and the folder the scraper would have saved into), so the file
+ * can't be matched to the wrong reading by a fuzzy URL key.
+ *
+ * Guards against misfiling: the gap must name a URL, and the destination must
+ * resolve inside `output` (a stray destDir from another output folder falls
+ * back to the course's IMPORTED folder rather than writing outside it). The
+ * destination honors a wiki/Octarine reorganization exactly like runImport.
+ * Provenance (sidecar, import log, report.csv) records the gap's own URL and
+ * course, never anything taken from the file.
+ *
+ * @param {string} srcFile the file to import (its basename becomes the filename)
+ * @param {{url:string,destDir?:string,courseName?:string,courseUrl?:string,reason?:string}} gap
+ * @param {object} [opts]
+ * @param {string} [opts.output] the scrape output directory
+ * @param {boolean} [opts.dryRun] plan only
+ * @returns {{dest:string, folder:string, layout:string}} where the file went
+ */
+export function importToGap(srcFile, gap, { output = "courses", dryRun = false } = {}) {
+  if (!gap || typeof gap.url !== "string" || !/^https?:\/\//i.test(gap.url)) {
+    throw new Error("This link has no source URL to file the import under.");
+  }
+  if (!srcFile || !fs.existsSync(srcFile) || !fs.statSync(srcFile).isFile()) {
+    throw new Error(`File not found: ${srcFile}`);
+  }
+  const row = {
+    url: gap.url,
+    reason: gap.reason || "",
+    destDir: gap.destDir || "",
+    courseName: gap.courseName || "",
+    courseUrl: gap.courseUrl || "",
+  };
+  // A destDir outside this output folder (e.g a scrape into another folder)
+  // would put the file somewhere this corpus doesn't look; use the course's
+  // IMPORTED folder instead.
+  if (row.destDir && !isInside(output, row.destDir)) row.destDir = "";
+
+  const layout = detectLayout(output);
+  const folder = destForRow(row, output, layout);
+  if (!isInside(output, folder)) {
+    throw new Error(`Refusing to import outside ${output}: ${folder}`);
+  }
+
+  const summary = applyImports(
+    [{ entry: { file: path.basename(srcFile), url: row.url }, row, srcFile, dest: folder, status: "ready" }],
+    { output, dryRun }
+  );
+  if (!dryRun && summary.imported > 0 && layout.kind !== "plain") {
+    reconcileLayout(output, layout, summary);
+  }
+  const planned = summary.planned[0];
+  return { dest: planned ? planned.dest : "", folder, layout: layout.kind };
+}
+
 // Exported for testing.
-export { destForRow, gapLabel, normalizeUrl };
+export { destForRow, gapLabel, normalizeUrl, remapUnderSubdir };

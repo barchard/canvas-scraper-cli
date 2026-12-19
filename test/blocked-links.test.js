@@ -74,6 +74,29 @@ test("notifyBlocked reports each URL once per run and infers the kind", () => {
   }
 });
 
+test("notifyBlocked carries the course and folder, once per link and folder", () => {
+  const seen = [];
+  const prev = helpers.blockedSink;
+  helpers.resetBlocked();
+  helpers.setBlockedSink((b) => seen.push(b));
+  try {
+    helpers.notifyBlocked(URL1, "bot-blocked: x", "bot", "courses/A/MODULES/W1");
+    helpers.notifyBlocked(URL1, "bot-blocked: x", "bot", "courses/A/MODULES/W1");
+    helpers.notifyBlocked(URL1, "bot-blocked: x", "bot", "courses/A/ASSIGNMENTS/S/I/ASSIGNMENT");
+    assert.deepEqual(
+      seen.map((b) => b.destDir),
+      ["courses/A/MODULES/W1", "courses/A/ASSIGNMENTS/S/I/ASSIGNMENT"]
+    );
+    for (const b of seen) {
+      assert.equal(typeof b.courseUrl, "string");
+      assert.equal(typeof b.courseName, "string");
+    }
+  } finally {
+    helpers.setBlockedSink(prev);
+    helpers.resetBlocked();
+  }
+});
+
 test("notifyBlocked is silent without a front-end and survives a failing one", () => {
   const prev = helpers.blockedSink;
   helpers.resetBlocked();

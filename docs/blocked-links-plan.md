@@ -33,7 +33,9 @@ decision about paywalls.
    `POST /api/open-url`. That endpoint needs the launch token and opens only
    URLs in the current run's blocked list, so it can't be used to open arbitrary
    URLs. The page shows a "Needs your browser" card with each link, its reason,
-   and an **Open all** button.
+   and an **Open all** button. Each link also has a drop zone that files a saved
+   copy into the link's own course and folder: see
+   [blocked-link-dropzones-plan.md](blocked-link-dropzones-plan.md).
 4. **TUI.** A "Needs your browser" box lists up to 8 links as OSC 8 hyperlinks
    (Ink 7 measures and wraps these correctly); the rest are in
    `report-skipped.csv`. When the run ends with blocked links and the terminal
