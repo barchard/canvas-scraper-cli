@@ -61,6 +61,11 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
   .extras small { color: var(--muted); display: block; }
   details summary { cursor: pointer; color: var(--muted); margin-top: 10px; }
   .courses { max-height: 220px; overflow: auto; border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; margin-top: 10px; display: grid; gap: 4px; }
+  .courses .course-row { display: flex; gap: 10px; align-items: baseline; }
+  .courses .course-row label { flex: 1; }
+  a.canvas-link { color: var(--accent); font-size: 12px; white-space: nowrap; text-decoration: none; }
+  a.canvas-link:hover { text-decoration: underline; }
+  .sub a.canvas-link { font-size: inherit; color: inherit; text-decoration: underline; text-decoration-color: var(--muted); }
   .courses .all { font-weight: 600; border-bottom: 1px solid var(--line); padding-bottom: 6px; margin-bottom: 2px; }
   .hint { color: var(--muted); font-size: 12px; }
   .banner { padding: 10px 14px; border-radius: 8px; border: 1px solid var(--warn); color: var(--warn); }
@@ -79,6 +84,11 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
   .prog .meta { font-size: 12px; color: var(--muted); }
   .prompt { margin-top: 12px; padding: 12px; border-radius: 8px; border: 1px solid var(--accent); display: flex; gap: 12px; align-items: center; }
   .prompt p { margin: 0; flex: 1; }
+  .blocked-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; }
+  .blocked-list li { border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; }
+  .blocked-list a { color: var(--accent); word-break: break-all; font-weight: 600; }
+  .blocked-list .why { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .blocked-list .pill { margin-right: 6px; }
   pre.log {
     background: var(--log-bg); border-radius: 7px; padding: 10px; margin: 12px 0 0;
     height: 240px; overflow: auto; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -203,7 +213,7 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
   <section class="card" id="runCard" hidden>
     <h2 id="runTitle">Progress</h2>
     <div class="status"><span class="spinner" id="spin"></span><span id="statusText"></span></div>
-    <div class="sub" id="courseLine"></div>
+    <div class="sub" id="courseLine"><a class="canvas-link" id="courseLink" title="Open this course on Canvas"></a><span id="coursePhase"></span></div>
     <div class="wait" id="waitLine"></div>
     <div class="prog" id="dlProg" hidden><div class="name"></div><div class="bar"><i></i></div><div class="meta"></div></div>
     <div class="prog" id="trProg" hidden><div class="name"></div><div class="bar"><i></i></div><div class="meta"></div></div>
@@ -216,6 +226,16 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
       <button type="button" id="openOut" hidden>Open folder</button>
     </div>
     <pre class="log" id="log"></pre>
+  </section>
+
+  <section class="card" id="blockedCard" hidden>
+    <h2>Needs your browser (<span id="blockedCount">0</span>)</h2>
+    <p class="hint">
+      A paywall or bot check stopped these pages. Click one to open it in your default browser,
+      where you're signed in, save it as a PDF, then add it with <code>canvas-scraper import</code>.
+    </p>
+    <div class="row"><button type="button" id="openAllBlocked">Open all</button></div>
+    <ul class="blocked-list" id="blockedList"></ul>
   </section>
 </main>
 
@@ -315,7 +335,11 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
       b.value = String(c.id);
       l.appendChild(b);
       l.appendChild(document.createTextNode(" " + c.name + "  (" + c.id + ")"));
-      list.appendChild(l);
+      var row = document.createElement("div");
+      row.className = "course-row";
+      row.appendChild(l);
+      if (c.url) row.appendChild(canvasLink(c.url, "Open in Canvas ↗"));
+      list.appendChild(row);
       b.addEventListener("change", function () {
         allBox.checked = items.every(function (x) { return x.checked; });
       });
@@ -328,7 +352,7 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
   }
   function selectedCourseIds() {
     if (!courses || isCourseUrl()) return null;
-    var ids = Array.prototype.slice.call($("courseList").querySelectorAll("label:not(.all) input"))
+    var ids = Array.prototype.slice.call($("courseList").querySelectorAll(".course-row input"))
       .filter(function (b) { return b.checked; })
       .map(function (b) { return b.value; });
     return ids.length === courses.length ? null : ids;
@@ -350,12 +374,77 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
   });
 
   // ── Actions ────────────────────────────────────────────────────────────────
+  // ── Blocked links ──────────────────────────────────────────────────────────
+  var blockedSeen = {};
+  function resetBlocked() {
+    blockedSeen = {};
+    $("blockedList").textContent = "";
+    $("blockedCount").textContent = "0";
+    $("blockedCard").hidden = true;
+  }
+  // Opens a link in the user's default browser (via the server), falling back
+  // to a new window if the server won't open it.
+  function openLink(url) {
+    return api("/api/open-url", { url: url }).then(function (r) {
+      if (!r.ok) window.open(url, "_blank", "noopener");
+    }).catch(function () { window.open(url, "_blank", "noopener"); });
+  }
+  var openBlocked = openLink;
+  function canvasLink(url, text) {
+    var a = document.createElement("a");
+    a.className = "canvas-link";
+    a.href = url;
+    a.textContent = text;
+    a.title = "Open this course on Canvas";
+    a.addEventListener("click", function (e) { e.preventDefault(); openLink(url); });
+    return a;
+  }
+  // The progress card's course name, linked to the course on Canvas.
+  var courseLinkUrl = "";
+  function setCourseLine(name, url) {
+    var a = $("courseLink");
+    a.textContent = name;
+    courseLinkUrl = /^https:\/\//.test(url || "") ? url : "";
+    if (courseLinkUrl) a.setAttribute("href", courseLinkUrl);
+    else a.removeAttribute("href");
+  }
+  $("courseLink").addEventListener("click", function (e) {
+    e.preventDefault();
+    if (courseLinkUrl) openLink(courseLinkUrl);
+  });
+  function addBlocked(item) {
+    if (!item || !item.url || blockedSeen[item.url]) return;
+    blockedSeen[item.url] = true;
+    var li = document.createElement("li");
+    var pill = document.createElement("span");
+    pill.className = "pill " + (item.kind === "paywall" ? "warn" : "err");
+    pill.textContent = item.kind === "paywall" ? "Paywall" : "Bot check";
+    var a = document.createElement("a");
+    a.href = item.url;
+    a.textContent = item.url;
+    a.title = "Open in your default browser";
+    a.addEventListener("click", function (e) { e.preventDefault(); openBlocked(item.url); });
+    var why = document.createElement("div");
+    why.className = "why";
+    why.textContent = (item.courseName ? item.courseName + " · " : "") + item.reason;
+    li.appendChild(pill);
+    li.appendChild(a);
+    li.appendChild(why);
+    $("blockedList").appendChild(li);
+    $("blockedCount").textContent = String(Object.keys(blockedSeen).length);
+    $("blockedCard").hidden = false;
+  }
+  $("openAllBlocked").addEventListener("click", function () {
+    Object.keys(blockedSeen).forEach(function (url) { openBlocked(url); });
+  });
+
   function beginRun(title) {
     $("runCard").hidden = false;
     $("runTitle").textContent = title;
     $("result").hidden = true;
     $("log").textContent = "";
-    $("courseLine").textContent = "";
+    setCourseLine("", "");
+    $("coursePhase").textContent = "";
     $("waitLine").textContent = "";
     $("dlProg").hidden = true;
     $("trProg").hidden = true;
@@ -502,11 +591,11 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
       status.label = evt.mode === "single" ? "Downloading course" : "Downloading courses";
     } else if (evt.type === "course") {
       status.index = evt.index; status.total = evt.total;
-      $("courseLine").textContent = evt.name || evt.url || "";
+      setCourseLine(evt.name || evt.url || "", evt.url);
+      $("coursePhase").textContent = "";
       showProg($("dlProg"), null); showProg($("trProg"), null);
     } else if (evt.type === "phase") {
-      var c = $("courseLine").textContent.split(" — ")[0];
-      $("courseLine").textContent = c + (evt.label ? " — " + evt.label : "");
+      $("coursePhase").textContent = evt.label ? " — " + evt.label : "";
       showProg($("dlProg"), null); showProg($("trProg"), null);
     } else if (evt.type === "download") {
       if (evt.scope === "transcribe") showProg($("trProg"), evt.phase === "done" ? null : evt);
@@ -537,6 +626,8 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
     es.onmessage = function (m) {
       var evt = JSON.parse(m.data);
       if (evt.type === "log") appendLog(evt.level, evt.lines);
+      else if (evt.type === "blocked") addBlocked(evt.item);
+      else if (evt.type === "blocked-reset") resetBlocked();
       else if (evt.type === "progress") onProgress(evt.evt);
       else if (evt.type === "wait") $("waitLine").textContent = evt.text || "";
       else if (evt.type === "prompt") {
@@ -545,7 +636,10 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
         $("continueBtn").disabled = false;
         if (evt.message) $("statusText").textContent = "Waiting for you to sign in";
       } else if (evt.type === "job" && evt.state !== "running") finish(evt);
-      else if (evt.type === "hello" && evt.busy && !running) {
+      else if (evt.type === "hello" && evt.blocked && evt.blocked.length && !Object.keys(blockedSeen).length) {
+        evt.blocked.forEach(addBlocked);
+      }
+      if (evt.type === "hello" && evt.busy && !running) {
         // Page reloaded mid-run: show the run panel and keep the form locked.
         running = evt.busy;
         beginRun("In progress");

@@ -888,6 +888,7 @@ const exported = {
       const reason = this.blockedReason(url);
       this.print("NOTE", "SKIP", `${site.host} blocked the automated browser earlier in this run — skipping`, 1, url);
       report.recordFailure(url, reason, { destDir: dir });
+      this.notifyBlocked(url, reason);
       return false;
     }
     let page;
@@ -937,6 +938,7 @@ const exported = {
         this.print("WARNING", "BLOCKED", reason, 1, url);
         report.recordFailure(url, reason, { destDir: dir });
         this.rememberBlocked(url, reason);
+        this.notifyBlocked(url, reason, "bot");
         if (!this.blockedSiteFor(url)) {
           this.print(
             "WARNING",
@@ -982,6 +984,7 @@ const exported = {
         this.print("WARNING", "PAYWALL", reason, 1, url);
         report.recordFailure(url, reason, { destDir: dir });
         this.rememberBlocked(url, reason);
+        this.notifyBlocked(url, reason, "paywall");
         return false;
       }
 
@@ -1824,6 +1827,7 @@ const exported = {
         );
         problematic.push(url);
         report.recordFailure(url, known, { destDir: dir });
+        this.notifyBlocked(url, known);
         continue;
       }
 
@@ -2132,10 +2136,49 @@ const exported = {
     );
   },
 
+  // Optional sink for links the user has to open in their own browser (a
+  // paywall or bot wall stopped the scraper). Set by runScrape when a front-end
+  // (GUI/TUI) is listening, so it can show the links as clickable. null = off.
+  blockedSink: null,
+
+  /** Routes blocked-link events to `fn` (or disables them when null). */
+  setBlockedSink(fn) {
+    this.blockedSink = fn || null;
+  },
+
+  // URLs already sent to blockedSink this run, so each link is listed once.
+  notifiedBlocked: new Set(),
+
+  /**
+   * Tells the front-end that `url` needs the user's own browser. Sent once per
+   * URL per run. `kind` is "bot" or "paywall"; when omitted it is read from the
+   * reason's prefix ("paywalled ..." vs "bot-blocked ...").
+   * @param {string} url the blocked page
+   * @param {string} reason the skip reason shown in report-skipped.csv
+   * @param {"bot"|"paywall"} [kind]
+   */
+  notifyBlocked(url, reason, kind) {
+    if (!this.blockedSink || !url || this.notifiedBlocked.has(url)) return;
+    this.notifiedBlocked.add(url);
+    const k = kind || (/^paywall|^session-expired|^needs-login/i.test(reason || "") ? "paywall" : "bot");
+    try {
+      this.blockedSink({
+        url,
+        host: siteHost(url),
+        kind: k,
+        reason: reason || "",
+        courseName: report.current.courseName || "",
+      });
+    } catch (e) {
+      // a front-end failure must never break the scrape
+    }
+  },
+
   /** Forgets all remembered outcomes (start of a new run). */
   resetBlocked() {
     this.blockedThisRun.clear();
     this.blockedSites.clear();
+    this.notifiedBlocked.clear();
   },
 
   /**

@@ -33,6 +33,9 @@ const MAX_BODY = 64 * 1024;
  * @property {() => (object|Promise<object>)} info  about/version details, system
  *   package status and defaults for the form.
  * @property {(path: string) => void} [openPath] reveals a folder in the file manager.
+ * @property {(url: string) => boolean} [openUrl] opens a blocked link in the
+ *   default browser. Only URLs reported blocked in the latest scrape, and
+ *   Canvas course pages the server listed or scraped, reach it.
  * @property {() => (string|null)} [waitText] describes what the scraper is waiting on.
  * @property {(summary: object) => string} [describeSummary]
  * @property {() => (object|null)} [loadPrefs] the form values saved last time.
@@ -55,6 +58,14 @@ export function createGuiServer({ actions, token, onShutdown } = {}) {
   let job = null; // { kind, promptResolve }
   let waitTimer = null;
   let lastWait = "";
+  // Links a paywall or bot wall stopped in the latest scrape. Only these may be
+  // opened through /api/open-url, so the endpoint can't open arbitrary URLs.
+  // Kept (url -> item) so a page that reloads gets the list back.
+  const blocked = new Map();
+  // Canvas course pages the server has listed or scraped: also openable, so the
+  // page can link each course name to the course on Canvas.
+  const courseUrls = new Set();
+  const canOpen = (url) => blocked.has(url) || courseUrls.has(url);
 
   const notifyClients = () => {
     for (const fn of clientListeners) fn(clients.size);
@@ -120,7 +131,13 @@ export function createGuiServer({ actions, token, onShutdown } = {}) {
 
     "POST /api/courses": async (body) => {
       requireUrl(body.url);
-      const courses = await actions.listCourses(body.url, body.cookies || "cookies.json", { onLog: log });
+      const list = await actions.listCourses(body.url, body.cookies || "cookies.json", { onLog: log });
+      const origin = new URL(body.url).origin;
+      const courses = (list || []).map((c) => {
+        const url = `${origin}/courses/${encodeURIComponent(String(c.id))}`;
+        courseUrls.add(url);
+        return { ...c, url };
+      });
       return { courses };
     },
 
@@ -153,9 +170,23 @@ export function createGuiServer({ actions, token, onShutdown } = {}) {
       requireUrl(body.url);
       const options = scrapeOptions(body);
       const ok = startJob("scrape", async () => {
+        blocked.clear();
+        broadcast({ type: "blocked-reset" });
         const summary = await actions.scrape(options.url, options, {
           onLog: log,
-          onProgress: (evt) => broadcast({ type: "progress", evt }),
+          onProgress: (evt) => {
+            if (evt && evt.type === "blocked") {
+              if (!evt.url) return;
+              const item = pickBlocked(evt);
+              blocked.set(item.url, item);
+              broadcast({ type: "blocked", item });
+              return;
+            }
+            if (evt && evt.type === "course" && typeof evt.url === "string" && /^https:\/\//.test(evt.url)) {
+              courseUrls.add(evt.url);
+            }
+            broadcast({ type: "progress", evt });
+          },
         });
         return {
           ...summary,
@@ -181,6 +212,12 @@ export function createGuiServer({ actions, token, onShutdown } = {}) {
       if (!actions.openPath) return { ok: false };
       actions.openPath(body.path || ".");
       return { ok: true };
+    },
+
+    "POST /api/open-url": async (body) => {
+      const url = body && body.url;
+      if (!actions.openUrl || typeof url !== "string" || !canOpen(url)) return { ok: false };
+      return { ok: !!actions.openUrl(url) };
     },
 
     "POST /api/quit": async () => {
@@ -215,7 +252,7 @@ export function createGuiServer({ actions, token, onShutdown } = {}) {
         "cache-control": "no-store",
         connection: "keep-alive",
       });
-      res.write(`data: ${JSON.stringify({ type: "hello", busy: job ? job.kind : null })}\n\n`);
+      res.write(`data: ${JSON.stringify({ type: "hello", busy: job ? job.kind : null, blocked: [...blocked.values()] })}\n\n`);
       clients.add(res);
       notifyClients();
       const ping = setInterval(() => res.write(": ping\n\n"), 15000);
@@ -275,6 +312,17 @@ export function createGuiServer({ actions, token, onShutdown } = {}) {
 }
 
 const URL_RE = /^https:\/\/[^/]+(\/courses\/[^/]+)?\/?$/;
+
+/** The fields of a blocked-link event the page needs. */
+function pickBlocked(evt) {
+  return {
+    url: String(evt.url),
+    host: String(evt.host || ""),
+    kind: evt.kind === "paywall" ? "paywall" : "bot",
+    reason: String(evt.reason || ""),
+    courseName: String(evt.courseName || ""),
+  };
+}
 
 function requireUrl(url) {
   if (!URL_RE.test(url || "")) {

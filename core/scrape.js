@@ -26,6 +26,8 @@ import { loadConfig } from "./config.js";
  *       { type: "course", index, total, name, url }
  *       { type: "phase", label, courseName }
  *       { type: "course-end", index, total }
+ *       { type: "blocked", url, host, kind, reason, courseName }
+ *         (a paywall or bot wall stopped this link; once per URL)
  *       { type: "done", summary }
  * Omit hooks entirely and it behaves like the original CLI (prints to console).
  */
@@ -551,6 +553,11 @@ export async function runScrape(url, options, hooks = {}) {
   const prevProgressSink = helpers.progressSink;
   helpers.setProgressSink(makeProgressSink(hooks, onProgress));
 
+  // Links a paywall or bot wall stopped: a front-end lists them as clickable so
+  // the user can open each one in their own browser and save it by hand.
+  const prevBlockedSink = helpers.blockedSink;
+  helpers.setBlockedSink(hooks.onProgress ? (b) => onProgress({ type: "blocked", ...b }) : null);
+
   // A --dry-run probes every article/artifact for accessibility without writing
   // anything to disk (no PDFs, files, or videos). Turn on the recorder so the
   // probe results are collected, and route byte-writing helpers to record-only.
@@ -888,6 +895,7 @@ export async function runScrape(url, options, hooks = {}) {
     writeDiagnosticsReport(dir);
     helpers.setPrinter(prevPrinter);
     helpers.setProgressSink(prevProgressSink);
+    helpers.setBlockedSink(prevBlockedSink);
     helpers.setDryRun(prevDryRun);
     helpers.setFresh(prevFresh);
     helpers.setCookieJar(prevCookieJar);
