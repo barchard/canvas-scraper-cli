@@ -345,7 +345,15 @@ The same program can show a window instead of the terminal UI. It opens:
 
 From a terminal, running with no arguments still opens the terminal wizard, and flag-driven runs never open a window. `--tui` always picks the terminal UI.
 
-The window walks through the same steps as the wizard: your Canvas URL and **Log in…** (a Chrome window opens; sign in, then click **I'm signed in — continue**), **Load my courses** to choose a subset (skip it to download every course), what to download, the output folder and the extra options. Progress shows the current course and phase, download and transcription bars, and the log. **Open folder** shows the results when it's done. The form is remembered between launches in `.canvas-scraper-gui.json`.
+The window walks through the same steps as the wizard: your Canvas URL and **Log in…** (a Chrome window opens; sign in, then click **I'm signed in — continue**), **Load my courses** to choose a subset (skip it to download every course), what to download, the output folder and the extra options. Progress shows the current course and phase, download and transcription bars, and the log. **Open folder** shows the results when it's done.
+
+While a download or re-transcription runs, **Pause** lets the current page, file or video finish, so nothing is left half-saved, then waits until you click **Resume**. The status shows **Pausing…** while that last item is still downloading, and **Paused** once it's done. **Cancel** stops at once: it stops yt-dlp, along with any ffmpeg or transcriber it started, and closes the scraper's Chrome. Files already downloaded are kept, so the next run picks up where it stopped:
+
+- A file that was downloading is written to a `.part` file and only renamed into place once it's complete, so a cancel deletes the `.part` and the next run downloads that file again from the start. You never get a truncated file under its real name.
+- A video that was downloading keeps yt-dlp's `.part` file(s), and the next run resumes them. A video is only added to the course's `.yt-dlp-archive.txt` once it's fully downloaded and merged, so a half-done one is never skipped.
+- A video whose transcription was cancelled isn't transcribed again on the next run (it's already downloaded); use **Re-transcribe downloaded videos** for that. A cancelled run doesn't reconcile the course, so `--prune` never removes files the run didn't get to. Closing the window mid-run cancels it the same way.
+
+The form is remembered between launches in `.canvas-scraper-gui.json`, in the working folder: the Canvas URL, cookies file, output folder, every option, and the course list with the courses you ticked. Next time, that list is shown with the same courses ticked, without loading it again. **Reload my courses** fetches the list again and keeps your choices; a course you haven't seen before starts ticked. A course that's gone from Canvas drops off the list. If the file is from an older version, was edited by hand or is damaged, the parts that still make sense are restored and the rest fall back to the defaults: an option that no longer exists is ignored, and a new one starts at its default.
 
 **About** lists the [system packages](#checking-system-packages) along with the version details. If yt-dlp or ffmpeg is missing, a banner at the top of the window says so.
 

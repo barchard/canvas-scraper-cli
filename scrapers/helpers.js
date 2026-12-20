@@ -11,6 +11,8 @@ import report from "./report.js";
 import manifest from "./manifest.js";
 import { detectPaywall, collectSignals, siteFor, paywallReason } from "./paywall.js";
 import { cookiesForUrl } from "../core/cookieJar.js";
+import { CancelledError } from "../core/runControl.js";
+import { killTree } from "../core/processTree.js";
 import { detectBotWall, botWallReason, siteHost } from "./botwall.js";
 import { extractMarkdown } from "./articleMarkdown.js";
 import waits from "./waits.js";
@@ -55,6 +57,7 @@ const exported = {
    * @returns {Promise<Page>} new page
    */
   async newPage(browser, cookies, url) {
+    await this.checkpoint();
     const attempts = 3;
     let lastErr;
     for (let attempt = 1; attempt <= attempts; attempt++) {
@@ -154,6 +157,7 @@ const exported = {
    * @returns {Promise<boolean>} whether or not the file was downloaded successfully
    */
   async downloadFile(url, cookies, dir, backupName) {
+    await this.checkpoint();
     // Mark this asset referenced this run (whether it downloads, skips, or
     // fails) so a still-listed but now-locked item isn't later mistaken for one
     // whose source was removed from the course.
@@ -737,6 +741,7 @@ const exported = {
    * @returns {Promise<boolean>} whether the file was downloaded successfully
    */
   async downloadExternalFile(url, dir, backupName) {
+    await this.checkpoint();
     // Mark referenced this run (see downloadFile), then resume-skip if a
     // complete copy is already on disk.
     manifest.markSeen(url);
@@ -829,6 +834,7 @@ const exported = {
    * @returns {Promise<boolean>} whether something was saved
    */
   async downloadExternalResource(browser, url, dir, index) {
+    await this.checkpoint();
     let response;
     try {
       response = await this.fetchWithTimeout(url, {
@@ -882,6 +888,7 @@ const exported = {
    * @returns {Promise<boolean>}
    */
   async archiveWebpageAsPdf(browser, url, dir, backupName) {
+    await this.checkpoint();
     // Its site already blocked the automated browser in this run.
     const site = this.blockedSiteFor(url);
     if (site) {
@@ -1067,6 +1074,7 @@ const exported = {
         this.print("WARNING", "YT-DLP", `Could not probe ${url}`, 0, e.message);
         return resolve(false);
       }
+      child.once("exit", this.killOnCancel(child));
       child.stdout && child.stdout.on("data", () => {});
       child.stderr && child.stderr.on("data", () => {});
       child.on("error", (e) => {
@@ -1105,6 +1113,7 @@ const exported = {
    * @returns {Promise<boolean>} whether the video was downloaded successfully
    */
   async downloadVideo(url, dir, cookies, opts = {}) {
+    await this.checkpoint();
     // Dry-run: ask yt-dlp to --simulate the download (resolve the video and its
     // formats without fetching any media) so we learn whether it's accessible
     // without downloading gigabytes.
@@ -1217,6 +1226,7 @@ const exported = {
         this.print("WARNING", "YT-DLP", `Could not download ${url}`, 0, e.message);
         return resolve(false);
       }
+      child.once("exit", this.killOnCancel(child));
 
       let stderr = "";
       let outBuf = "";
@@ -1451,6 +1461,7 @@ const exported = {
         this.emitProgress({ scope: "transcribe", phase: "done", name, index, count });
         return resolve();
       }
+      child.once("exit", this.killOnCancel(child));
 
       // Emit a heartbeat so the elapsed time keeps ticking even when the tool
       // is quiet (many transcribers print nothing until they finish).
@@ -1516,6 +1527,7 @@ const exported = {
    *   expired coursepack access) for the report.
    */
   async downloadLtiPdf(browser, cookies, retrieveUrl, dir) {
+    await this.checkpoint();
     let targetParam = null;
     try {
       targetParam = new URL(retrieveUrl).searchParams.get("url");
@@ -1909,6 +1921,36 @@ const exported = {
   /** Routes download-progress events to `fn` (or disables them when null). */
   setProgressSink(fn) {
     this.progressSink = fn || null;
+  },
+
+  // Optional pause/cancel control for the current run (core/runControl.js).
+  // When set, checkpoint() waits while the run is paused and throws once it's
+  // cancelled; a cancel also kills the child processes tracked below.
+  runControl: null,
+
+  /** Sets (or clears, with null) the run's pause/cancel control. */
+  setRunControl(control) {
+    this.runControl = control || null;
+  },
+
+  /** Waits out a pause and throws if the run was cancelled. No-op without a control. */
+  async checkpoint() {
+    if (this.runControl) await this.runControl.checkpoint();
+  },
+
+  /** Whether the current run has been cancelled. */
+  isCancelled() {
+    return !!(this.runControl && this.runControl.cancelled);
+  },
+
+  /**
+   * Stops `child` and everything it started (yt-dlp's ffmpeg, a transcriber
+   * under its shell) if the run is cancelled while it's running. Returns a
+   * function to call once the child exits.
+   */
+  killOnCancel(child, kill = killTree) {
+    if (!this.runControl || !child) return () => {};
+    return this.runControl.onCancel(() => kill(child));
   },
 
   // When true (a --dry-run), no bytes are written to disk: pages, files and
@@ -2428,7 +2470,13 @@ const exported = {
         }, idleMs);
       };
       arm();
-      response.body.on("error", fail);
+      // Cancel stops the download at once; the ".part" is removed like any failure.
+      const unhook = this.runControl ? this.runControl.onCancel(() => fail(new CancelledError())) : () => {};
+      const done = (fn) => (...a) => {
+        unhook();
+        return fn(...a);
+      };
+      response.body.on("error", done(fail));
       response.body.on("data", (chunk) => {
         arm();
         received += chunk.length;
@@ -2445,11 +2493,11 @@ const exported = {
           });
         }
       });
-      fileStream.on("error", fail);
-      fileStream.on("finish", () => {
+      fileStream.on("error", done(fail));
+      fileStream.on("finish", done(() => {
         clearTimeout(idle);
         if (!failed) resolve();
-      });
+      }));
       response.body.pipe(fileStream);
     });
     // Atomic on the same filesystem (tmp is a sibling of the destination).
@@ -2465,6 +2513,10 @@ const exported = {
   },
 
   print(type, name, message, indent = 0, additional = null) {
+    // After a cancel, the errors and warnings that follow are only the
+    // cancel unwinding the work in flight: drop them rather than fill the log
+    // and errors.csv with failures that aren't real.
+    if ((type === "ERROR" || type === "WARNING") && this.isCancelled()) return;
     const line = `[${type}]${"  ".repeat(indent)} ${name} | ${message}`;
     waits.noteActivity(line);
     // Track every error so it can be written to errors.csv and resolved later.

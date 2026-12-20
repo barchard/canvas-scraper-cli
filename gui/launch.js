@@ -143,13 +143,16 @@ async function listCourses(url, cookiesPath) {
 async function withSinks(hooks, fn) {
   const prevPrinter = helpers.printer;
   const prevSink = helpers.progressSink;
+  const prevControl = helpers.runControl;
   helpers.setPrinter(hooks.onLog);
   if (hooks.onProgress) helpers.setProgressSink(hooks.onProgress);
+  if (hooks.control) helpers.setRunControl(hooks.control);
   try {
     return await fn();
   } finally {
     helpers.setPrinter(prevPrinter);
     helpers.setProgressSink(prevSink);
+    helpers.setRunControl(prevControl);
   }
 }
 
@@ -232,7 +235,11 @@ export async function runGui({ url, version = "unknown", fromTerminal = false } 
       },
       savePrefs: (prefs) => {
         try {
-          fs.writeFileSync(PREFS_FILE, JSON.stringify(prefs, null, 2));
+          // Write a temp file and rename it over the old one, so a crash
+          // mid-write can't leave half a file behind.
+          const tmp = `${PREFS_FILE}.tmp`;
+          fs.writeFileSync(tmp, JSON.stringify(prefs, null, 2));
+          fs.renameSync(tmp, PREFS_FILE);
         } catch {
           /* read-only folder: just don't remember */
         }

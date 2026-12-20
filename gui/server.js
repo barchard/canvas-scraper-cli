@@ -5,6 +5,7 @@ import os from "os";
 import path from "path";
 
 import { PAGE_HTML } from "./page.js";
+import { RunControl, isCancelled } from "../core/runControl.js";
 
 /**
  * Local HTTP back-end for the desktop GUI.
@@ -29,11 +30,12 @@ const MAX_UPLOAD = 1024 * 1024 * 1024;
 /**
  * @typedef {object} GuiActions
  * @property {(url: string, options: object, hooks: object) => Promise<object>} scrape
- *   runs a scrape; `hooks` is { onLog, onProgress } like runScrape.
+ *   runs a scrape; `hooks` is { onLog, onProgress, control } like runScrape,
+ *   where `control` is the job's RunControl (pause/resume/cancel).
  * @property {(url: string, options: object, hooks: object) => Promise<any>} login
  *   captures cookies; `hooks` is { onLog, prompt }.
  * @property {(output: string, hooks: object) => Promise<number>} retranscribe
- *   re-transcribes downloaded videos; `hooks` is { onLog, onProgress }.
+ *   re-transcribes downloaded videos; `hooks` is { onLog, onProgress, control }.
  * @property {(url: string, cookies: string, hooks: object) => Promise<Array<{id:any,name:string}>>} listCourses
  * @property {() => (object|Promise<object>)} info  about/version details, system
  *   package status and defaults for the form.
@@ -64,7 +66,7 @@ export function createGuiServer({ actions, token, onShutdown } = {}) {
   const secret = token || crypto.randomBytes(18).toString("base64url");
   const clients = new Set();
   const clientListeners = [];
-  let job = null; // { kind, promptResolve }
+  let job = null; // { kind, promptResolve, control }
   let waitTimer = null;
   let lastWait = "";
   // Links a paywall or bot wall stopped in the latest scrape. Only these may be
@@ -99,12 +101,23 @@ export function createGuiServer({ actions, token, onShutdown } = {}) {
   /**
    * Runs one long action as "the job". Only one runs at a time, because the
    * core keeps run-wide state (printer, progress sink, dry-run flag) on the
-   * shared helpers object.
+   * shared helpers object. With `pausable`, the job gets a RunControl that
+   * /api/pause, /api/resume and /api/cancel drive; fn receives it.
    */
-  const startJob = (kind, fn) => {
+  const startJob = (kind, fn, { pausable = false } = {}) => {
     if (job || importing) return false;
-    job = { kind, promptResolve: null };
-    broadcast({ type: "job", kind, state: "running" });
+    const control = pausable ? new RunControl() : null;
+    job = { kind, promptResolve: null, control };
+    broadcast({ type: "job", kind, state: "running", pausable });
+    if (control) {
+      control.onChange((state) => {
+        if (state === "paused") log({ type: "NOTE", line: "[NOTE] PAUSE | Pausing: the current page or file finishes first, so nothing is left half-saved" });
+        else if (state === "running") log({ type: "NOTE", line: "[NOTE] PAUSE | Resumed" });
+        // "cancelled" is only sent once the job has really ended (below); until
+        // then it's winding down: Chrome closing, yt-dlp being stopped.
+        broadcast({ type: "job", kind, state: state === "cancelled" ? "cancelling" : state, pausable });
+      });
+    }
     if (actions.waitText) {
       waitTimer = setInterval(() => {
         const text = actions.waitText() || "";
@@ -115,10 +128,13 @@ export function createGuiServer({ actions, token, onShutdown } = {}) {
       }, 1000);
     }
     Promise.resolve()
-      .then(fn)
+      .then(() => fn(control))
       .then(
         (result) => broadcast({ type: "job", kind, state: "done", result }),
-        (e) => broadcast({ type: "job", kind, state: "error", error: e && e.message ? e.message : String(e) })
+        (e) =>
+          control && (control.cancelled || isCancelled(e))
+            ? broadcast({ type: "job", kind, state: "cancelled" })
+            : broadcast({ type: "job", kind, state: "error", error: e && e.message ? e.message : String(e) })
       )
       .finally(() => {
         if (waitTimer) clearInterval(waitTimer);
@@ -130,17 +146,44 @@ export function createGuiServer({ actions, token, onShutdown } = {}) {
     return true;
   };
 
+  /** What a page that (re)connects needs to know about the job. */
+  const jobState = () => ({
+    busy: job ? job.kind : null,
+    paused: !!(job && job.control && job.control.paused),
+    cancelling: !!(job && job.control && job.control.cancelled),
+    pausable: !!(job && job.control),
+  });
+
+  /** Applies a pause/resume/cancel to the running job, if it has a control. */
+  const controlJob = (fn) => {
+    if (!job || !job.control) return { status: 409, error: "Nothing is running that can be paused or cancelled." };
+    fn(job.control);
+    return { ok: true, state: job.control.state };
+  };
+
   const routes = {
-    "GET /api/info": async () => ({
-      ...(await actions.info()),
-      prefs: actions.loadPrefs ? actions.loadPrefs() : null,
-      busy: job ? job.kind : null,
-    }),
+    "GET /api/info": async () => {
+      // A prefs file that can't be read or used is ignored, never an error:
+      // the page has to load either way.
+      let prefs = null;
+      try {
+        prefs = withCourseUrls(actions.loadPrefs ? actions.loadPrefs() : null);
+      } catch {
+        prefs = null;
+      }
+      // Saved courses get their Canvas links back, so those may be opened too.
+      for (const c of (prefs && prefs.courses) || []) courseUrls.add(c.url);
+      return { ...(await actions.info()), prefs, ...jobState() };
+    },
 
     "POST /api/prefs": async (body) => {
       if (actions.savePrefs) actions.savePrefs(pickPrefs(body));
       return { ok: true };
     },
+
+    "POST /api/pause": async () => controlJob((c) => c.pause()),
+    "POST /api/resume": async () => controlJob((c) => c.resume()),
+    "POST /api/cancel": async () => controlJob((c) => c.cancel()),
 
     "POST /api/courses": async (body) => {
       requireUrl(body.url);
@@ -182,10 +225,11 @@ export function createGuiServer({ actions, token, onShutdown } = {}) {
     "POST /api/scrape": async (body) => {
       requireUrl(body.url);
       const options = scrapeOptions(body);
-      const ok = startJob("scrape", async () => {
+      const ok = startJob("scrape", async (control) => {
         blocked.clear();
         broadcast({ type: "blocked-reset" });
         const summary = await actions.scrape(options.url, options, {
+          control,
           onLog: log,
           onProgress: (evt) => {
             if (evt && evt.type === "blocked") {
@@ -208,19 +252,20 @@ export function createGuiServer({ actions, token, onShutdown } = {}) {
           ...summary,
           text: actions.describeSummary ? actions.describeSummary(summary) : "Done.",
         };
-      });
+      }, { pausable: true });
       return busyOr(ok);
     },
 
     "POST /api/retranscribe": async (body) => {
       const output = body.output || "courses";
-      const ok = startJob("retranscribe", async () => {
+      const ok = startJob("retranscribe", async (control) => {
         const n = await actions.retranscribe(output, {
+          control,
           onLog: log,
           onProgress: (evt) => broadcast({ type: "progress", evt: { type: "download", ...evt } }),
         });
         return { outputDir: output, text: `Re-transcribed ${n} video(s).` };
-      });
+      }, { pausable: true });
       return busyOr(ok);
     },
 
@@ -268,7 +313,7 @@ export function createGuiServer({ actions, token, onShutdown } = {}) {
         "cache-control": "no-store",
         connection: "keep-alive",
       });
-      res.write(`data: ${JSON.stringify({ type: "hello", busy: job ? job.kind : null, blocked: blockedItems() })}\n\n`);
+      res.write(`data: ${JSON.stringify({ type: "hello", ...jobState(), blocked: blockedItems() })}\n\n`);
       clients.add(res);
       notifyClients();
       const ping = setInterval(() => res.write(": ping\n\n"), 15000);
@@ -376,6 +421,8 @@ export function createGuiServer({ actions, token, onShutdown } = {}) {
       for (const res of clients) res.end();
       clients.clear();
       if (waitTimer) clearInterval(waitTimer);
+      // Quitting mid-run: stop the scrape (kills yt-dlp, closes its Chrome).
+      if (job && job.control) job.control.cancel();
       const closed = new Promise((resolve) => server.close(() => resolve()));
       // Drop idle keep-alive sockets so close() doesn't wait out their timeout.
       server.closeAllConnections();
@@ -498,14 +545,87 @@ function requireUrl(url) {
   }
 }
 
-/** Keeps only the form fields worth remembering between launches. */
+const MAX_SAVED_COURSES = 500;
+
+/**
+ * Every option checkbox on the page (its data-k). One list for saving prefs
+ * and for building scrape options, so a new option can't be left out of one.
+ */
+export const OPTION_FLAGS = ["a", "m", "q", "v", "s", "z", "t", "report", "wiki", "octarine", "dryRun", "fresh", "force", "prune"];
+const ID_RE = /^[\w.:-]{1,64}$/;
+
+/**
+ * Keeps only the form fields worth remembering between launches: the URL,
+ * files and options, plus the loaded course list (`courses`, for the Canvas
+ * URL in `coursesUrl`) and which of those courses were ticked (`courseIds`).
+ */
 export function pickPrefs(body) {
+  // Anything unexpected (an old or hand-edited file, an option that no longer
+  // exists, a field of the wrong type) is dropped, so restoring never trips
+  // the page: a missing field just keeps its default.
   const out = {};
-  for (const k of ["url", "cookies", "output"]) {
-    if (typeof body[k] === "string") out[k] = body[k].slice(0, 2048);
+  if (!body || typeof body !== "object" || Array.isArray(body)) return out;
+  for (const k of ["url", "cookies", "output", "coursesUrl"]) {
+    if (typeof body[k] === "string") out[k] = body[k].trim().slice(0, 2048);
   }
-  for (const k of ["a", "m", "q", "v", "s", "z", "t", "report", "wiki", "octarine", "dryRun", "fresh", "force", "prune"]) {
+  for (const k of OPTION_FLAGS) {
     if (typeof body[k] === "boolean") out[k] = body[k];
+  }
+  if (Array.isArray(body.courses)) {
+    const seen = new Set();
+    out.courses = [];
+    for (const c of body.courses) {
+      if (out.courses.length >= MAX_SAVED_COURSES) break;
+      const id = courseId(c && c.id);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const name = c && typeof c.name === "string" && c.name.trim() ? c.name.trim().slice(0, 300) : `Course ${id}`;
+      out.courses.push({ id, name });
+    }
+  }
+  if (Array.isArray(body.courseIds)) {
+    out.courseIds = [...new Set(body.courseIds.map(courseId).filter(Boolean))].slice(0, MAX_SAVED_COURSES);
+  }
+  return out;
+}
+
+/** A Canvas course id as a string, or "" when it doesn't look like one. */
+function courseId(id) {
+  if (typeof id === "number" && Number.isFinite(id)) id = String(id);
+  return typeof id === "string" && ID_RE.test(id) ? id : "";
+}
+
+/**
+ * Cleans saved prefs for the page and gives each saved course its Canvas link
+ * (rebuilt from the saved Canvas URL, never taken from the file).
+ */
+export function withCourseUrls(prefs) {
+  if (!prefs || typeof prefs !== "object" || Array.isArray(prefs)) return null;
+  const out = pickPrefs(prefs);
+  // A list with no courses is the same as no list.
+  if (out.courses && !out.courses.length) {
+    delete out.courses;
+    delete out.courseIds;
+  }
+  // Ticks only count for courses in the saved list.
+  if (!out.courses) delete out.courseIds;
+  else if (out.courseIds) {
+    const known = new Set(out.courses.map((c) => c.id));
+    out.courseIds = out.courseIds.filter((id) => known.has(id));
+  }
+  if (out.courses) {
+    let origin = "";
+    try {
+      if (URL_RE.test(out.coursesUrl || "")) origin = new URL(out.coursesUrl).origin;
+    } catch {
+      /* no links */
+    }
+    if (!origin) {
+      delete out.courses;
+      delete out.courseIds;
+    } else {
+      out.courses = out.courses.map((c) => ({ ...c, url: `${origin}/courses/${encodeURIComponent(c.id)}` }));
+    }
   }
   return out;
 }
@@ -519,7 +639,7 @@ function busyOr(ok) {
  * shape the CLI flags and the TUI wizard produce). Only known keys pass through.
  */
 export function scrapeOptions(body) {
-  const flags = ["a", "m", "q", "v", "s", "z", "t", "report", "wiki", "octarine", "dryRun", "fresh", "force", "prune"];
+  const flags = OPTION_FLAGS;
   const options = {
     url: body.url,
     output: body.output || "courses",
@@ -578,4 +698,4 @@ function readJson(req) {
   });
 }
 
-export default { createGuiServer, scrapeOptions, pickPrefs, pickBlocked, uploadName };
+export default { OPTION_FLAGS, createGuiServer, scrapeOptions, pickPrefs, withCourseUrls, pickBlocked, uploadName };

@@ -12,6 +12,7 @@ import wiki from "../scrapers/wiki.js";
 import octarine from "../scrapers/octarine.js";
 import { resolveTranscribeCommand, NO_TRANSCRIBER_HINT } from "./transcribe.js";
 import { loadConfig } from "./config.js";
+import { CancelledError, isCancelled } from "./runControl.js";
 
 /**
  * Headless scrape core. Every front-end (the CLI, the Ink TUI, and eventually
@@ -333,9 +334,15 @@ async function scrapeCourse(
 
     for (const [key, label, fn] of PHASES) {
       if (!toScrape[key]) continue;
+      await helpers.checkpoint();
       onProgress({ type: "phase", label, courseName });
       await fn(browser, cookies, courseUrl, courseDir);
     }
+
+    // A cancelled run stops here: the phases may have swallowed the cancel
+    // item by item, and reconciling a half-scraped course would flag (or with
+    // --prune, delete) files the run simply never got to.
+    await helpers.checkpoint();
 
     // Reconcile: assets no longer referenced by any scraped category are gone
     // from the course. By default they're just flagged (files kept); --prune
@@ -572,6 +579,14 @@ export async function runScrape(url, options, hooks = {}) {
   // Restored in the finally; set once the cookies file has been read.
   const prevCookieJar = helpers.cookieJar;
 
+  // Pause/resume/cancel from a front-end (core/runControl.js). Every page,
+  // file and video waits at a checkpoint while paused; a cancel also closes
+  // Chrome below so whatever is in flight stops at once.
+  const control = hooks.control || null;
+  const prevControl = helpers.runControl;
+  helpers.setRunControl(control);
+  let unhookCancel = () => {};
+
   // --force re-downloads assets the manifest already marks complete (in case an
   // on-disk file is suspected corrupt); the default trusts the manifest.
   const prevForce = manifest.force;
@@ -652,6 +667,14 @@ export async function runScrape(url, options, hooks = {}) {
     // version that crashes on launch under newer macOS releases. Fall back to
     // the bundled browser if no local Chrome is found.
     browser = await launchBrowser({ protocolTimeout: helpers.protocolTimeoutMs });
+    if (control) {
+      unhookCancel = control.onCancel(() => {
+        helpers.print("NOTE", "CANCEL", "Cancelling: stopping downloads and closing Chrome", 0);
+        if (browser) helpers.closeBrowser(browser).catch(() => {});
+      });
+      // Cancelled while Chrome was starting.
+      control.throwIfCancelled();
+    }
 
     // Puppeteer fires some CDP calls from event handlers nobody awaits, so a
     // rejection from one can't be caught by a try/catch and would crash the
@@ -712,6 +735,8 @@ export async function runScrape(url, options, hooks = {}) {
         try {
           return await Promise.race([scrapeCourse(browser, ...args), gone.promise]);
         } catch (e) {
+          // Closing Chrome is how a cancel stops in-flight work: don't relaunch.
+          if (helpers.isCancelled()) throw new CancelledError();
           if (attempt >= maxAttempts || !isBrowserFault(e)) throw e;
           helpers.print(
             "WARNING",
@@ -799,10 +824,12 @@ export async function runScrape(url, options, hooks = {}) {
             url: courseUrl,
           });
           const courseDir = `${dir}/${courseFolderName(c.name, c.id, usedFolders)}`;
+          await helpers.checkpoint();
           try {
             await scrapeCourseResilient(cookies, courseUrl, courseDir, toScrape, c.name, onProgress);
             courseCount++;
           } catch (e) {
+            if (helpers.isCancelled() || isCancelled(e)) throw new CancelledError();
             helpers.print("ERROR", "COURSE", `Could not scrape ${c.name} (${c.id})`, 0, e);
             failedCourses.push({ id: c.id, name: c.name, error: (e && e.message) || String(e) });
           }
@@ -885,6 +912,7 @@ export async function runScrape(url, options, hooks = {}) {
     return summary;
   } finally {
     clearInterval(heartbeat);
+    unhookCancel();
     removeUnhandledListener();
     if (browser) await helpers.closeBrowser(browser);
     // Always flush tracked errors to errors.csv (best-effort). This runs even
@@ -899,6 +927,7 @@ export async function runScrape(url, options, hooks = {}) {
     helpers.setDryRun(prevDryRun);
     helpers.setFresh(prevFresh);
     helpers.setCookieJar(prevCookieJar);
+    helpers.setRunControl(prevControl);
     manifest.setForce(prevForce);
     manifest.setPrune(prevPrune);
   }
