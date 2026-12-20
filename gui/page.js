@@ -71,6 +71,12 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
   .banner { padding: 10px 14px; border-radius: 8px; border: 1px solid var(--warn); color: var(--warn); }
   .banner.err { border-color: var(--err); color: var(--err); }
   .status { font-weight: 600; display: flex; gap: 8px; align-items: center; }
+  .status .grow { flex: 1; }
+  .run-controls { display: flex; gap: 8px; }
+  .run-controls button { font-weight: 500; }
+  button.danger { color: var(--err); }
+  .prog.frozen { opacity: .55; }
+  .prog.frozen .bar i { transition: none; }
   .spinner { width: 14px; height: 14px; border: 2px solid var(--bar); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
   .sub { color: var(--muted); margin-top: 4px; }
@@ -118,6 +124,7 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
   .result { margin-top: 12px; display: flex; gap: 12px; align-items: center; }
   .result.ok b { color: var(--ok); }
   .result.err b { color: var(--err); }
+  .result.warn b { color: var(--warn); }
   .about { font-size: 13px; display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; }
   .about dt { color: var(--muted); }
   .about dd { margin: 0; word-break: break-all; }
@@ -231,8 +238,17 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
 
   <section class="card" id="runCard" hidden>
     <h2 id="runTitle">Progress</h2>
-    <div class="status"><span class="spinner" id="spin"></span><span id="statusText"></span></div>
-    <div class="sub" id="courseLine"><a class="canvas-link" id="courseLink" title="Open this course on Canvas"></a><span id="coursePhase"></span></div>
+    <div class="status">
+      <span class="spinner" id="spin"></span><span id="statusText"></span>
+      <span class="pill warn" id="pausedPill" hidden>Paused</span>
+      <span class="grow"></span>
+      <span class="run-controls" id="runControls" hidden>
+        <button type="button" id="pauseBtn" title="Finish the current page or file, then wait">Pause</button>
+        <button type="button" id="resumeBtn" class="primary" hidden>Resume</button>
+        <button type="button" id="cancelBtn" class="danger" title="Stop now. Files already downloaded are kept.">Cancel</button>
+      </span>
+    </div>
+    <div class="sub" id="courseLine"><span id="coursePrefix"></span><a class="canvas-link" id="courseLink" title="Open this course on Canvas"></a><span id="coursePhase"></span></div>
     <div class="wait" id="waitLine"></div>
     <div class="prog" id="dlProg" hidden><div class="name"></div><div class="bar"><i></i></div><div class="meta"></div></div>
     <div class="prog" id="trProg" hidden><div class="name"></div><div class="bar"><i></i></div><div class="meta"></div></div>
@@ -265,8 +281,14 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
   var token = new URLSearchParams(location.search).get("t") || "";
   var $ = function (id) { return document.getElementById(id); };
   var URL_RE = /^https:\/\/[^/]+(\/courses\/[^/]+)?\/?$/;
-  var courses = null;
+  var courses = null;      // the loaded course list: [{ id, name, url }]
+  var coursesUrl = "";     // the Canvas URL that list was loaded for
+  // Course choices saved last time: known = every course that was listed,
+  // chosen = the ticked ones. A course not seen before starts ticked.
+  var savedChoice = null;
+  var coursesRestored = false; // the list came from last launch, not from Canvas
   var running = null;
+  var paused = false;
   var lastOutput = null;
   var MAX_LOG = 800;
 
@@ -298,26 +320,67 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
   }
   function savePrefs() {
     var f = readForm();
+    if (courses) {
+      f.coursesUrl = coursesUrl;
+      f.courses = courses.map(function (c) { return { id: String(c.id), name: c.name }; });
+      f.courseIds = tickedCourseIds();
+    }
     api("/api/prefs", f).catch(function () {});
   }
+  // Restores last launch's form. Options are matched by name, so one added
+  // since keeps its default and one removed since is ignored. Anything that
+  // can't be used is skipped rather than stopping the page from loading.
   function applyPrefs(p) {
-    if (!p) return;
-    if (p.url) $("url").value = p.url;
-    if (p.cookies) $("cookies").value = p.cookies;
-    if (p.output) $("output").value = p.output;
+    if (!p || typeof p !== "object") return;
+    var str = function (v) { return typeof v === "string" ? v.trim() : ""; };
+    if (str(p.url)) $("url").value = str(p.url);
+    if (str(p.cookies)) $("cookies").value = str(p.cookies);
+    if (str(p.output)) $("output").value = str(p.output);
     boxes("types").concat(boxes("extras")).forEach(function (b) {
       if (typeof p[b.dataset.k] === "boolean") b.checked = p[b.dataset.k];
     });
+    try {
+      var list = (Array.isArray(p.courses) ? p.courses : []).filter(function (c) {
+        return c && (typeof c.id === "string" || typeof c.id === "number") && typeof c.name === "string";
+      });
+      if (list.length && str(p.coursesUrl)) {
+        courses = list;
+        coursesUrl = str(p.coursesUrl).replace(/\/+$/, "");
+        coursesRestored = true;
+        rememberChoice(list, Array.isArray(p.courseIds) ? p.courseIds : null);
+        renderCourses();
+      }
+    } catch (e) {
+      // A saved course list the page can't show: start without it.
+      courses = null;
+      coursesUrl = "";
+      savedChoice = null;
+      $("courseList").textContent = "";
+    }
+    refreshCoursesCard();
+  }
+  function rememberChoice(list, ids) {
+    savedChoice = { known: {}, chosen: {} };
+    list.forEach(function (c) { savedChoice.known[String(c.id)] = true; });
+    // No saved ticks (an older save) means every course was ticked.
+    (Array.isArray(ids) ? ids : list.map(function (c) { return c.id; })).forEach(function (id) {
+      if (savedChoice.known[String(id)]) savedChoice.chosen[String(id)] = true;
+    });
   }
   function isCourseUrl() { return /\/courses\/[^/]+$/.test(readForm().url); }
+  // The loaded list only counts while the URL still matches the one it came from.
+  function coursesShown() { return !!courses && !isCourseUrl() && readForm().url === coursesUrl; }
   function refreshCoursesCard() {
     var single = isCourseUrl();
+    var shown = coursesShown();
     $("loadCourses").disabled = !!running || single;
+    $("loadCourses").textContent = shown ? "Reload my courses" : "Load my courses";
     $("coursesHint").textContent = single
       ? "This URL points at one course, so only that course is downloaded."
-      : courses ? courses.length + " course(s) found. Untick the ones to skip."
+      : shown && coursesRestored ? courses.length + " course(s) from last time. Reload them if your courses have changed."
+      : shown ? courses.length + " course(s) found. Untick the ones to skip."
       : "Leave unloaded to download every course.";
-    $("courseList").hidden = single || !courses;
+    $("courseList").hidden = !shown;
   }
   function checkUrl() {
     var u = readForm().url;
@@ -352,8 +415,9 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
       var l = document.createElement("label");
       var b = document.createElement("input");
       b.type = "checkbox";
-      b.checked = true;
-      b.value = String(c.id);
+      var id = String(c.id);
+      b.checked = !savedChoice || !savedChoice.known[id] || !!savedChoice.chosen[id];
+      b.value = id;
       l.appendChild(b);
       l.appendChild(document.createTextNode(" " + c.name + "  (" + c.id + ")"));
       var row = document.createElement("div");
@@ -363,19 +427,29 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
       list.appendChild(row);
       b.addEventListener("change", function () {
         allBox.checked = items.every(function (x) { return x.checked; });
+        onCourseTick();
       });
       return b;
     });
+    allBox.checked = items.every(function (x) { return x.checked; });
     allBox.addEventListener("change", function () {
       items.forEach(function (x) { x.checked = allBox.checked; });
+      onCourseTick();
     });
     refreshCoursesCard();
   }
-  function selectedCourseIds() {
-    if (!courses || isCourseUrl()) return null;
-    var ids = Array.prototype.slice.call($("courseList").querySelectorAll(".course-row input"))
+  function onCourseTick() {
+    rememberChoice(courses, tickedCourseIds());
+    savePrefs();
+  }
+  function tickedCourseIds() {
+    return Array.prototype.slice.call($("courseList").querySelectorAll(".course-row input"))
       .filter(function (b) { return b.checked; })
       .map(function (b) { return b.value; });
+  }
+  function selectedCourseIds() {
+    if (!coursesShown()) return null;
+    var ids = tickedCourseIds();
     return ids.length === courses.length ? null : ids;
   }
 
@@ -384,11 +458,16 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
     var f = readForm();
     $("loadCourses").disabled = true;
     $("coursesHint").textContent = "Fetching your courses…";
+    // Keep what was ticked: a reload (new term, new course) only adds courses.
+    if (coursesShown()) rememberChoice(courses, tickedCourseIds());
+    else if (coursesUrl !== f.url) savedChoice = null;
     api("/api/courses", { url: f.url, cookies: f.cookies }).then(function (r) {
       courses = r.courses;
+      coursesUrl = f.url;
+      coursesRestored = false;
       renderCourses();
+      savePrefs();
     }).catch(function (e) {
-      courses = null;
       refreshCoursesCard();
       $("coursesHint").textContent = e.message;
     });
@@ -621,17 +700,105 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
     $("result").hidden = true;
     $("log").textContent = "";
     setCourseLine("", "");
+    $("coursePrefix").textContent = "";
     $("coursePhase").textContent = "";
     $("waitLine").textContent = "";
     $("dlProg").hidden = true;
     $("trProg").hidden = true;
     $("spin").hidden = false;
     $("statusText").textContent = "Starting…";
+    setPaused(false);
+    showRunControls(false);
     $("runCard").scrollIntoView({ behavior: "smooth", block: "start" });
   }
+  // ── Pause / resume / cancel ────────────────────────────────────────────────
+  function showRunControls(on) {
+    $("runControls").hidden = !on;
+    $("pauseBtn").disabled = false;
+    $("resumeBtn").disabled = false;
+    $("cancelBtn").disabled = false;
+  }
+  // A pause lets the file or video in flight finish, so right after Pause the
+  // bar may still be moving: show "Pausing" while it is, and "Paused" once no
+  // download has reported progress for a few seconds. Then the bar is dimmed
+  // and its speed and time left are dropped, so it doesn't look live.
+  var lastProgAt = 0;
+  var pauseTimer = null;
+  var IDLE_MS = 3000;
+  function setPaused(on) {
+    var was = paused;
+    paused = !!on;
+    $("pauseBtn").hidden = paused;
+    $("resumeBtn").hidden = !paused;
+    if (paused && !pauseTimer) pauseTimer = setInterval(updatePauseUi, 1000);
+    if (!paused && pauseTimer) { clearInterval(pauseTimer); pauseTimer = null; }
+    if (was && !paused) {
+      // Resumed: a dimmed bar belonged to a file that already finished.
+      ["dlProg", "trProg"].forEach(function (id) {
+        if ($(id).classList.contains("frozen")) $(id).hidden = true;
+        $(id).classList.remove("frozen");
+      });
+    }
+    updatePauseUi();
+  }
+  function downloadActive() {
+    var shown = !$("dlProg").hidden || !$("trProg").hidden;
+    return shown && Date.now() - lastProgAt < IDLE_MS;
+  }
+  function updatePauseUi() {
+    var pill = $("pausedPill");
+    if (!paused) {
+      pill.hidden = true;
+      $("spin").hidden = !running;
+      return;
+    }
+    var finishing = downloadActive();
+    pill.hidden = false;
+    pill.textContent = finishing ? "Pausing…" : "Paused";
+    pill.title = finishing ? "Finishing the current file first, so it's saved whole" : "";
+    $("spin").hidden = !finishing;
+    ["dlProg", "trProg"].forEach(function (id) {
+      var el = $(id);
+      if (el.hidden || finishing) { el.classList.remove("frozen"); return; }
+      if (!el.classList.contains("frozen")) {
+        el.classList.add("frozen");
+        el.querySelector(".meta").textContent = "Paused";
+      }
+    });
+  }
+  function control(path, btn) {
+    btn.disabled = true;
+    api(path, {}).catch(function (e) {
+      btn.disabled = false;
+      appendLog("WARNING", [e.message]);
+    });
+  }
+  // Cancel was accepted; the run is stopping (closing Chrome, stopping yt-dlp).
+  function showCancelling() {
+    setPaused(false);
+    $("pauseBtn").disabled = true;
+    $("resumeBtn").hidden = true;
+    $("pauseBtn").hidden = false;
+    $("cancelBtn").disabled = true;
+    $("cancelBtn").textContent = "Cancelling…";
+    $("statusText").textContent = "Cancelling…";
+  }
+  $("pauseBtn").addEventListener("click", function () { control("/api/pause", $("pauseBtn")); });
+  $("resumeBtn").addEventListener("click", function () { control("/api/resume", $("resumeBtn")); });
+  $("cancelBtn").addEventListener("click", function () {
+    if (!confirm("Cancel this run? Files already downloaded are kept, and the next run picks up where this one stopped.")) return;
+    $("cancelBtn").textContent = "Cancelling…";
+    $("pauseBtn").disabled = true;
+    $("resumeBtn").disabled = true;
+    control("/api/cancel", $("cancelBtn"));
+  });
+  var RUN_NOUN = { scrape: "Download", retranscribe: "Re-transcription", login: "Sign-in" };
+  var RUN_TITLE = { scrape: "Downloading", retranscribe: "Re-transcribing", login: "Signing in" };
+  var runNoun = "Run";
   function start(path, body, title) {
-    beginRun(title);
+    runNoun = title === "Dry run" ? "Dry run" : RUN_NOUN[path.replace("/api/", "")] || "Run";
     running = path;
+    beginRun(title);
     lock(true);
     savePrefs();
     api(path, body).catch(function (e) {
@@ -687,13 +854,16 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
     $("recheckDeps").disabled = true;
     loadInfo().then(function () { $("recheckDeps").disabled = false; }, function () { $("recheckDeps").disabled = false; });
   });
-  $("url").addEventListener("input", function () { courses = null; refreshCoursesCard(); });
+  $("url").addEventListener("input", refreshCoursesCard);
   ["url", "cookies", "output"].forEach(function (id) { $(id).addEventListener("change", savePrefs); });
   boxes("types").concat(boxes("extras")).forEach(function (b) { b.addEventListener("change", savePrefs); });
 
   function finish(evt) {
     running = null;
     lock(false);
+    setPaused(false);
+    $("runControls").hidden = true;
+    $("cancelBtn").textContent = "Cancel";
     $("spin").hidden = true;
     $("promptBox").hidden = true;
     $("dlProg").hidden = true;
@@ -701,9 +871,24 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
     $("waitLine").textContent = "";
     var r = $("result");
     r.hidden = false;
-    if (evt.state === "error") {
+    var where = status.total > 1 && status.index ? " at course " + status.index + " of " + status.total : "";
+    $("runTitle").textContent = runNoun + " " + (evt.state === "cancelled" ? "cancelled" : evt.state === "error" ? "stopped" : "finished");
+    // The course line: where a stopped run got to, or nothing once it's all done.
+    if (evt.state === "done") {
+      setCourseLine("", "");
+      $("coursePhase").textContent = "";
+    } else if ($("courseLink").textContent) {
+      $("coursePrefix").textContent = "Stopped during: ";
+    }
+    status = { label: "", index: 0, total: 0 };
+    if (evt.state === "cancelled") {
+      r.className = "result warn";
+      $("statusText").textContent = "Cancelled" + where;
+      $("resultText").textContent = "Cancelled. Files downloaded so far are kept; start again to pick up where it stopped.";
+      $("openOut").hidden = evt.kind === "login";
+    } else if (evt.state === "error") {
       r.className = "result err";
-      $("statusText").textContent = "Stopped";
+      $("statusText").textContent = "Stopped" + where;
       $("resultText").textContent = evt.error;
       $("openOut").hidden = true;
     } else {
@@ -775,6 +960,7 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
       $("coursePhase").textContent = evt.label ? " — " + evt.label : "";
       showProg($("dlProg"), null); showProg($("trProg"), null);
     } else if (evt.type === "download") {
+      if (evt.phase !== "done") lastProgAt = Date.now();
       if (evt.scope === "transcribe") showProg($("trProg"), evt.phase === "done" ? null : evt);
       else if (evt.phase === "done" && evt.scope === "file") showProg($("dlProg"), null);
       else showProg($("dlProg"), evt);
@@ -782,6 +968,7 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
     if (status.label) {
       $("statusText").textContent = status.label + (status.total ? " (" + status.index + " of " + status.total + ")" : "");
     }
+    if (paused) updatePauseUi();
   }
 
   function appendLog(level, lines) {
@@ -813,15 +1000,26 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
         $("promptText").textContent = evt.message || "";
         $("continueBtn").disabled = false;
         if (evt.message) $("statusText").textContent = "Waiting for you to sign in";
-      } else if (evt.type === "job" && evt.state !== "running") finish(evt);
+      } else if (evt.type === "job") {
+        if (evt.state === "running" || evt.state === "paused") {
+          showRunControls(!!evt.pausable);
+          setPaused(evt.state === "paused");
+          if (evt.state === "paused") $("cancelBtn").textContent = "Cancel";
+        } else if (evt.state === "cancelling") showCancelling();
+        else finish(evt);
+      }
       else if (evt.type === "hello" && evt.blocked && evt.blocked.length && !Object.keys(blockedSeen).length) {
         evt.blocked.forEach(addBlocked);
       }
       if (evt.type === "hello" && evt.busy && !running) {
         // Page reloaded mid-run: show the run panel and keep the form locked.
         running = evt.busy;
-        beginRun("In progress");
+        runNoun = RUN_NOUN[evt.busy] || "Run";
+        beginRun(RUN_TITLE[evt.busy] || "In progress");
         lock(true);
+        showRunControls(!!evt.pausable);
+        setPaused(!!evt.paused);
+        if (evt.cancelling) showCancelling();
       }
     };
   }
@@ -908,7 +1106,11 @@ export const PAGE_HTML = String.raw`<!DOCTYPE html>
   }
 
   loadInfo().then(function (info) {
-    applyPrefs(info.prefs);
+    try {
+      applyPrefs(info.prefs);
+    } catch (e) {
+      appendLog("WARNING", ["Couldn't restore your last settings: " + e.message]);
+    }
     var hashUrl = new URLSearchParams(location.hash.slice(1)).get("url");
     if (hashUrl) $("url").value = hashUrl;
     refreshCoursesCard();

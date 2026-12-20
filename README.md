@@ -2,6 +2,77 @@
 
 A NodeJS command-line interface for scraping and downloading data (e.g. assignments and modules) from a Canvas course.
 
+
+## Desktop app
+
+Canvas Scraper has a desktop window, so you can download your courses without the command line. Pick your courses, tick what you want, and click **Start download**. You can pause or cancel a run at any time, and the app remembers your choices for next time.
+
+<p align="center"><img src="docs/images/gui-setup.png" alt="The Canvas Scraper window: Canvas URL and cookies, the course list with checkboxes, and what to download" width="640"></p>
+
+### Get the app
+
+- **Download it:** from the [Releases](https://github.com/barchard/canvas-scraper-cli/releases) page, get `canvas-scraper-mac-app.zip` (macOS, Apple silicon) or `canvas-scraper-win-gui.exe` (Windows). On macOS, unzip it and open **Canvas Scraper.app**. The first time, macOS blocks it because it isn't notarized: see [getting past Gatekeeper](#macos-getting-past-gatekeeper).
+- **Run it from source:** see [Build the app from source](#build-the-app-from-source) below.
+
+You also need [Google Chrome](https://www.google.com/chrome/). For videos, install `yt-dlp` and `ffmpeg` too (`brew install yt-dlp ffmpeg` on macOS). **About** in the app shows what's installed and how to install anything missing (see [Checking system packages](#checking-system-packages)).
+
+### Use the app
+
+1. **Your Canvas.** Enter your school's Canvas address, such as `https://canvas.example.edu`, or one course's address to download only that course. Click **Log in…**: a Chrome window opens. Sign in as usual (single sign-on and two-factor work), and open your Panopto site there too if you want videos. Then click **I'm signed in — continue**. Your session is saved to `cookies.json`.
+2. **Courses.** Click **Load my courses** and untick the ones to skip. If you skip this step, every course is downloaded.
+3. **What to download.** Tick the kinds of content and choose the folder to save into. **More options** has transcription, a CSV report, the LLM Wiki and Octarine layouts, a dry run, and the fresh/force/prune controls (see [Usage](#usage)).
+4. Click **Start download**. The window shows the course and step it's on, a progress bar for each file or video, and the log. When it's done, **Open folder** shows the results.
+
+Running it again is safe: files that are already downloaded are skipped, so a second run only fetches what's new or missing.
+
+**Pause, resume and cancel.** **Pause** lets the file or video in progress finish, so nothing is left half-saved, then waits. The badge says **Pausing…** until that file is done, then **Paused**. **Resume** carries on with the next item. **Cancel** stops at once and keeps everything already downloaded. The next run picks up where this one stopped.
+
+<p align="center">
+  <img src="docs/images/gui-running.png" alt="A download in progress, with Pause and Cancel buttons" width="640"><br>
+  <img src="docs/images/gui-paused.png" alt="A paused download: the Paused badge, the Resume button and a dimmed progress bar" width="640"><br>
+  <img src="docs/images/gui-cancelled.png" alt="A cancelled download, showing the course and step it stopped during" width="640">
+</p>
+
+**Paywalls and bot checks.** Some readings are behind a news paywall or a "verify you're human" page. The scraper never tries to get past those. It lists them under **Needs your browser**, grouped by course. Click a link to open it in your usual browser, where you're signed in, and save it as a PDF. Then drop the file on that link's box: it's filed into the course folder where the scraper would have put it (see [Drop zones in the desktop app](#drop-zones-in-the-desktop-app)).
+
+<p align="center"><img src="docs/images/gui-needs-browser.png" alt="The Needs your browser list: blocked links grouped by course, each with a drop zone" width="640"></p>
+
+**Your choices are remembered.** The Canvas URL, cookies file, output folder, options and ticked courses are saved in `.canvas-scraper-gui.json` and restored when you open the app again. When opened from Finder, the macOS app keeps its files, including downloads, in `~/Canvas Scraper`. For more on how the window works, see [Desktop app (GUI)](#desktop-app-gui).
+
+### Build the app from source
+
+You need [Node.js](https://nodejs.org/) 20 or newer (the release builds use Node 24) and Google Chrome.
+
+```bash
+git clone https://github.com/barchard/canvas-scraper-cli.git
+```
+
+```bash
+cd canvas-scraper-cli
+```
+
+```bash
+npm install
+```
+
+To run the app straight from the source:
+
+```bash
+npm run gui
+```
+
+To package it as a double-clickable app, build for your platform. Each build bundles the code with esbuild, then uses [pkg](https://github.com/yao-pkg/pkg) to make a standalone executable (it downloads a Node base binary the first time):
+
+| Command | Builds (in `dist/`) | Open the app with |
+| --- | --- | --- |
+| `npm run build-mac` | `Canvas Scraper.app`, `canvas-scraper-mac-app.zip` and the `canvas-scraper-mac` command-line binary (Apple silicon) | `open "dist/Canvas Scraper.app"` |
+| `npm run build-win` | `canvas-scraper-win-gui.exe` (no console window) and `canvas-scraper-win.exe` (console) | double-click `canvas-scraper-win-gui.exe` |
+| `npm run build-linux` | `canvas-scraper-linux` | `./dist/canvas-scraper-linux --gui` |
+
+Build the macOS app on a Mac: the app is signed ad hoc and zipped with `codesign` and `ditto`, which only exist on macOS. A copy you built yourself isn't marked as downloaded, so Gatekeeper doesn't block it. To install it, drag `dist/Canvas Scraper.app` into Applications. The Windows build works from any platform.
+
+Run the tests with `npm test`. Every push to `main` builds all three platforms in GitHub Actions (`.github/workflows/build.yml`) and publishes them on the Releases page.
+
 ## Dependencies
 
 Canvas-Scraper uses [Puppeteer](https://pptr.dev/), a headless browser, to navigate and scrape data from Canvas. This requires some form of [Chromium](https://www.chromium.org/chromium-projects/) to be available on the system. The easiest way to do this is by installing [Google Chrome](https://www.google.com/chrome/).
@@ -345,7 +416,15 @@ The same program can show a window instead of the terminal UI. It opens:
 
 From a terminal, running with no arguments still opens the terminal wizard, and flag-driven runs never open a window. `--tui` always picks the terminal UI.
 
-The window walks through the same steps as the wizard: your Canvas URL and **Log in…** (a Chrome window opens; sign in, then click **I'm signed in — continue**), **Load my courses** to choose a subset (skip it to download every course), what to download, the output folder and the extra options. Progress shows the current course and phase, download and transcription bars, and the log. **Open folder** shows the results when it's done. The form is remembered between launches in `.canvas-scraper-gui.json`.
+The window walks through the same steps as the wizard: your Canvas URL and **Log in…** (a Chrome window opens; sign in, then click **I'm signed in — continue**), **Load my courses** to choose a subset (skip it to download every course), what to download, the output folder and the extra options. Progress shows the current course and phase, download and transcription bars, and the log. **Open folder** shows the results when it's done.
+
+While a download or re-transcription runs, **Pause** lets the current page, file or video finish, so nothing is left half-saved, then waits until you click **Resume**. The status shows **Pausing…** while that last item is still downloading, and **Paused** once it's done. **Cancel** stops at once: it stops yt-dlp, along with any ffmpeg or transcriber it started, and closes the scraper's Chrome. Files already downloaded are kept, so the next run picks up where it stopped:
+
+- A file that was downloading is written to a `.part` file and only renamed into place once it's complete, so a cancel deletes the `.part` and the next run downloads that file again from the start. You never get a truncated file under its real name.
+- A video that was downloading keeps yt-dlp's `.part` file(s), and the next run resumes them. A video is only added to the course's `.yt-dlp-archive.txt` once it's fully downloaded and merged, so a half-done one is never skipped.
+- A video whose transcription was cancelled isn't transcribed again on the next run (it's already downloaded); use **Re-transcribe downloaded videos** for that. A cancelled run doesn't reconcile the course, so `--prune` never removes files the run didn't get to. Closing the window mid-run cancels it the same way.
+
+The form is remembered between launches in `.canvas-scraper-gui.json`, in the working folder: the Canvas URL, cookies file, output folder, every option, and the course list with the courses you ticked. Next time, that list is shown with the same courses ticked, without loading it again. **Reload my courses** fetches the list again and keeps your choices; a course you haven't seen before starts ticked. A course that's gone from Canvas drops off the list. If the file is from an older version, was edited by hand or is damaged, the parts that still make sense are restored and the rest fall back to the defaults: an option that no longer exists is ignored, and a new one starts at its default.
 
 **About** lists the [system packages](#checking-system-packages) along with the version details. If yt-dlp or ffmpeg is missing, a banner at the top of the window says so.
 

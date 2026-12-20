@@ -90,6 +90,8 @@ export async function retranscribeAll(dir) {
   if (!files.length) throw new Error(`No downloaded videos found in ${dir}`);
   helpers.print("INFO", "TRANSCRIBE", `Re-transcribing ${files.length} video(s)`, 0);
   for (let i = 0; i < files.length; i++) {
+    // Pause/cancel (when a front-end set a run control) between videos.
+    await helpers.checkpoint();
     helpers.print("INFO", "TRANSCRIBE", `[${i + 1}/${files.length}] ${files[i]}`, 0);
     await helpers.runTranscribeOne(t.command, files[i], i + 1, files.length);
   }
